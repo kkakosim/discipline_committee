@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from functools import lru_cache
 
 import anthropic
@@ -41,7 +42,9 @@ class LLMError(RuntimeError):
 @lru_cache(maxsize=1)
 def _client() -> anthropic.Anthropic:
     # Credentials come from ANTHROPIC_API_KEY (or another SDK credential source).
-    return anthropic.Anthropic()
+    # Keys not scoped to a workspace must name one with this header.
+    ws = os.getenv("ANTHROPIC_WORKSPACE_ID", "").strip()
+    return anthropic.Anthropic(default_headers={"anthropic-workspace-id": ws} if ws else None)
 
 
 def _parse(system: str, user: str, schema: type[BaseModel]) -> BaseModel:
