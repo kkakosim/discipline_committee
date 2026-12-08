@@ -69,6 +69,10 @@ The tests fake both OpenAlex and Claude, so they need no network or key.
   marks unfinished runs as interrupted.
 - Secrets live only in `.env`, which is git-ignored. The SQLite cache in `data/` is also git-ignored.
 
+## Full specification
+
+See [docs/SPECIFICATION.md](docs/SPECIFICATION.md) for the architecture, API, data model, scoring details and open items.
+
 ## Layout
 
 ```

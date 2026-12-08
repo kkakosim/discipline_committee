@@ -1,0 +1,271 @@
+# Researcher-to-discipline matcher: specification and handoff
+
+This document describes what the tool does, how it is built, and what is still open, so that
+another developer or agent can continue the work. It describes the code as of branch
+`claude/project-thread-uypgk5` (PR #1). When code and this document disagree, the code wins:
+please update this file in the same change.
+
+---
+
+## 1. Purpose
+
+A discipline committee needs to know how well researchers' published work matches a scientific
+discipline (for example, to check committee composition or screen candidates). The tool:
+
+1. stores **disciplines** (title + free-text description), editable over time;
+2. keeps a **researcher pool**: researchers identified unambiguously in OpenAlex;
+3. collects each researcher's papers (title, abstract, keywords, topics) and **caches** them locally;
+4. has Claude **decompose** a discipline into weighted subareas;
+5. **ranks** the pool (or a chosen subset) against a discipline with a percentage per researcher,
+   per-subarea scores and a short written justification that cites papers.
+
+Target deployment: run locally for testing, then on an Ubuntu server for a small group of users.
+
+## 2. Decisions made with the product owner
+
+| Topic | Decision |
+|---|---|
+| Paper source | OpenAlex (free, ORCID-linked). Google Scholar has no public API and is not supported. |
+| Fetch strategy | Bulk list queries per author (200 papers/request, about $0.0001 per request). Per-DOI lookups via ORCID were considered and rejected: about 200x more requests. |
+| Name disambiguation | The app shows candidate profiles (institution, ORCID, works count, topics) and the user picks one. ORCID iD and OpenAlex ID inputs resolve directly. |
+| Score method | Both AI judgment and text similarity, blended per subarea (default 60% AI / 40% similarity). |
+| "All researchers" | Means the saved researcher pool, not all of OpenAlex. The **Find researchers** feature suggests OpenAlex authors to add. A run can be limited to selected researchers. |
+| Disciplines | Saved with a title and description; editable; subareas are regenerated after an edit. |
+| LLM | Claude, default model `claude-opus-5-5`. |
+
+## 3. Architecture
+
+```
+Browser (app/static/index.html, vanilla JS)
+   │  JSON over HTTP
+   ▼
+FastAPI (app/main.py) ── routes, validation, error mapping
+   │
+   ▼
+service.py ── pool, disciplines, scoring pipeline, background ranking runs
+   │            │                │                 │
+   ▼            ▼                ▼                 ▼
+openalex.py   llm.py          embeddings.py      db.py (SQLite)
+(HTTP API)    (Claude API)    (TF-IDF or         disciplines, authors, works,
+                               sentence-          embeddings, runs, results
+                               transformers)
+```
+
+Single process, single uvicorn worker. Ranking runs execute in background threads inside the
+server process (see §7.4).
+
+### 3.1 Files
+
+| Path | Role |
+|---|---|
+| `app/config.py` | Reads settings from environment / `.env` (§5). Frozen `Settings` dataclass, module-level `settings`. |
+| `app/openalex.py` | OpenAlex client: author search, author profile, paper fetch with paging, abstract reconstruction, researcher discovery. Retries 429s; wraps all HTTP failures in `OpenAlexError`. |
+| `app/db.py` | SQLite schema, migrations and all queries. WAL mode; one short-lived connection per call. |
+| `app/embeddings.py` | Subarea-to-paper similarity: sentence-transformers if installed, else built-in TF-IDF. Cosine to percent calibration. |
+| `app/llm.py` | Claude calls with structured output: `decompose_field`, `judge_match`. Pydantic schemas. Raises `LLMError`. |
+| `app/service.py` | Business logic: cache-aware paper loading, pool, discipline keys and decomposition cache, scoring, ranking runs, discovery. |
+| `app/main.py` | FastAPI routes (§6), lifespan hook that marks interrupted runs. |
+| `app/static/index.html` | Whole UI: HTML, CSS and JS in one file, no build step. |
+| `tests/test_pipeline.py` | Offline tests; OpenAlex and Claude are faked (§9). |
+| `requirements*.txt` | Runtime, optional embeddings, dev/test dependencies. |
+| `.env.example` | Template for `.env` (never commit `.env`). |
+
+## 4. Setup
+
+Python 3.10+.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+# optional semantic similarity (PyTorch + model download):
+# pip install -r requirements-embeddings.txt
+cp .env.example .env               # then fill in the keys
+uvicorn app.main:app --port 8010   # one worker only
+python -m pytest -q                # offline tests
+```
+
+Open `http://127.0.0.1:8010`. (On the owner's Windows PC port 8000 is taken by another app.)
+
+## 5. Configuration (environment variables)
+
+All are read once at import time from the environment or `.env`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | (none) | Claude API key. Required for decomposition and scoring. |
+| `ANTHROPIC_WORKSPACE_ID` | (none) | Needed only when the key is not scoped to a workspace; sent as the `anthropic-workspace-id` header. |
+| `CLAUDE_MODEL` | `claude-opus-5-5` | Model for both Claude calls. |
+| `OPENALEX_API_KEY` | (none) | Optional. Raises the daily OpenAlex budget 10x and enables cursor paging. Sent as `Authorization: Bearer`. |
+| `DB_PATH` | `data/cache.sqlite3` | SQLite file (directory is created). |
+| `CACHE_MAX_AGE_DAYS` | `30` | Papers older than this are re-fetched on next use. |
+| `MAX_WORKS_PER_AUTHOR` | `1000` | Cap on papers fetched per researcher (newest first). |
+| `EMBEDDING_MODEL` | `sentence-transformers/all-MiniLM-L6-v2` | Used only if sentence-transformers is installed. |
+| `AI_WEIGHT` | `0.6` | Share of the Claude score in each subarea score (0..1). |
+
+Secrets live only in `.env`, which is git-ignored, as is `data/`. The repository is public.
+
+## 6. HTTP API
+
+All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex or Claude failure
+(`detail` has a readable message).
+
+| Method and path | Body / query | Returns |
+|---|---|---|
+| `GET /` | | The UI. |
+| `GET /api/status` | | Model, whether keys are configured, `ai_weight`. |
+| `GET /api/disciplines` | | `{results: [discipline]}`, newest edit first. |
+| `POST /api/disciplines` | `{title (2-200), description (20-8000)}` | The created discipline. |
+| `GET /api/disciplines/{id}` | | Discipline plus `key`, `decomposition_current`, `runs` (last 10). |
+| `PUT /api/disciplines/{id}` | same as POST | The updated discipline. |
+| `DELETE /api/disciplines/{id}` | | Deletes it with its runs and results. |
+| `POST /api/disciplines/{id}/analyze` | | Generates (or returns cached) subareas. |
+| `GET /api/disciplines/{id}/discover` | `since_years` (1-50, default 10), `limit` (1-50, default 25) | Suggested OpenAlex authors with `matching_papers`, `in_pool`. |
+| `POST /api/disciplines/{id}/runs` | `{author_ids?: ["A..."], force_refresh?: bool}` | `{run_id}`. Empty or missing `author_ids` means the whole pool. |
+| `GET /api/runs/{run_id}` | | Status, `total`, `done`, `ranking` (sorted by overall %, errors last), `pending`. |
+| `GET /api/authors/search?q=` | name, ORCID iD or OpenAlex ID (min 3 chars) | Up to 10 candidates with `in_pool`. |
+| `GET /api/pool` | | Pool members with `cached_papers`, `works_fetched_at`. |
+| `POST /api/pool` | `{author_id: "A..."}` | Fetches profile and papers, adds to pool. |
+| `DELETE /api/pool/{author_id}` | | Removes from pool (cached papers stay). |
+
+Discipline object: `id, title, description, decomposition (FieldDecomposition or null),
+decomposition_key, created_at, updated_at` (timestamps are Unix seconds).
+
+## 7. Core logic
+
+### 7.1 Researcher lookup and papers (`openalex.py`, `service.load_author_works`)
+
+- `search_authors(q)`: an ORCID pattern goes to `/authors/orcid:<id>`; `A\d+` goes to
+  `/authors/<id>`; otherwise `/authors?search=<q>&per-page=10`. Profiles are summarized to
+  `id, name, orcid, works_count, cited_by_count, institutions, top_topics, alternative_names`.
+- `fetch_works(author_id)`: `/works?filter=author.id:<id>&per-page=200&sort=publication_year:desc`
+  with selected fields. Uses cursor paging when an OpenAlex key is set, page numbers otherwise.
+  Works without a title are skipped. Abstracts are rebuilt from OpenAlex's inverted index.
+  Normalized work: `id, doi, title, year, cited_by_count, type, venue, abstract, keywords, topics`.
+- Caching: `load_author_works` re-fetches when there is no cached copy, it is older than
+  `CACHE_MAX_AGE_DAYS`, or `force_refresh`. If OpenAlex fails and a cached copy exists, the cache
+  is used and the source is reported as `cache (refresh failed)`.
+- Merged OpenAlex IDs redirect (followed); the profile is stored under the requested ID with the
+  surviving ID in `canonical_id`.
+
+### 7.2 Discipline decomposition (`llm.decompose_field`, `service.ensure_decomposition`)
+
+- Input: `title + "\n\n" + description`, wrapped in `<field_description>` tags and treated as data.
+- Output (`FieldDecomposition`): `field_name`, 3-8 `subareas` each with `name`, `description`,
+  `weight`, `keywords`. Weights are clamped at 0 and normalized to sum to 1. Duplicate names get a
+  suffix such as " (2)", because results are matched back by name.
+- Cached in `disciplines.decomposition_json` under a **discipline key** (§7.5); regenerated when
+  the key changes.
+
+### 7.3 Scoring one researcher (`service.score_author`)
+
+For each subarea *s* with weight *w_s*:
+
+1. **Similarity.** Query text = `name. description keywords`. Paper text = title, abstract,
+   keywords, topics. Cosine similarity to every paper; the mean of the top 5 is mapped to 0-100
+   by linear calibration `(cos - lo) / (hi - lo)` clamped, with `(lo, hi)` = `(0.02, 0.30)` for
+   TF-IDF and `(0.15, 0.65)` for neural models. These ranges are guesses (§10).
+2. **Claude judgment.** One call per researcher (`llm.judge_match`) receives: researcher profile;
+   a publication summary (paper count, papers with abstracts, year span, 15 most frequent primary
+   topics, 30 most-cited titles); and per subarea the 8 most similar papers (title, year, venue,
+   keywords, first 1200 characters of the abstract). It returns per subarea `score` 0-100 against
+   a written rubric, a 2-3 sentence `justification`, and `evidence_work_ids`, plus an
+   `overall_justification`.
+3. **Combined** = `AI_WEIGHT * ai + (1 - AI_WEIGHT) * similarity`.
+
+**Overall %** = Σ *w_s* × combined_s.
+
+Judgments are matched to subareas by name (case-insensitive). If Claude reworded a name but
+returned the same number of subareas in order, the positional entry is used; otherwise the
+subarea gets 0 with a note.
+
+Claude request settings: `client.beta.messages.parse` with a pydantic `output_format`,
+`max_tokens=16000`, `output_config.effort="medium"`, and server-side refusal fallback
+(`betas=["server-side-fallback-2026-07-01"]`, `fallbacks="default"`). Refusals, cut-off or
+unparseable answers, auth, rate-limit, API and connection errors all become `LLMError`.
+
+### 7.4 Ranking runs (`service.start_run`, `_run`, `run_report`)
+
+- `start_run` resolves the author list (given IDs or the whole pool), creates a `runs` row and
+  starts a daemon thread.
+- The thread sets status `analyzing discipline`, ensures the decomposition, then `running`, and
+  scores researchers through a shared `ThreadPoolExecutor` (3 at a time). Each researcher's
+  outcome (result or error message) is written to `results` as it finishes, so the UI shows
+  partial rankings. Final status: `done`, or `failed` with `error` if the decomposition failed.
+- On server start, runs not in a final state are marked `interrupted`.
+- The UI polls `GET /api/runs/{id}` every 2.5 s while a run is active.
+
+### 7.5 Result reuse
+
+The discipline key is `sha1(title, description, CLAUDE_MODEL, AI_WEIGHT)[:16]`. A researcher is
+not re-scored (no Claude call) if a successful result exists with the same key, created after
+that researcher's papers were last fetched, unless `force_refresh` is set. Editing a discipline,
+changing the model or `AI_WEIGHT`, or re-fetching papers therefore triggers re-scoring.
+
+### 7.6 Discovery (`openalex.discover_authors`, `service.discover`)
+
+For each subarea, one grouped query
+`/works?search=<subarea name>&filter=from_publication_date:<year>-01-01&group_by=authorships.author.id`.
+Each author's count is divided by the top count for that subarea and multiplied by the subarea
+weight; the sums rank authors. The top `limit` are fetched in one `/authors?filter=openalex:A1|A2|...`
+call. The search text is the subarea name only (a heuristic, see §10). Tested live: an ML query
+returned Bengio, Van Gool, Schuller, Watanabe and similar.
+
+## 8. Data model (SQLite)
+
+| Table | Columns | Notes |
+|---|---|---|
+| `authors` | `id` PK, `profile_json`, `works_fetched_at`, `in_pool` (0/1), `added_at` | Every looked-up author; pool membership is a flag. |
+| `works` | (`author_id`, `id`) PK, `work_json` | Normalized papers per author; replaced on each fetch. |
+| `embeddings` | (`work_id`, `model`) PK, `vector_json` | Neural vectors only. `work_id` holds `<work id>:<sha1 of text>` so changed text is re-embedded. |
+| `disciplines` | `id` PK, `title`, `description`, `decomposition_json`, `decomposition_key`, `created_at`, `updated_at` | |
+| `runs` | `id` PK, `discipline_id`, `discipline_key`, `author_ids_json`, `status`, `error`, `created_at`, `finished_at` | |
+| `results` | `id` PK, `run_id`, `discipline_id`, `discipline_key`, `author_id`, `status` (done/error), `overall_percent`, `result_json`, `error`, `created_at` | Indexed on (`discipline_key`, `author_id`, `status`) and `run_id`. |
+
+Migration: on first connection, missing `authors.in_pool` / `added_at` columns are added (for
+databases created by the first version). An unused `assessments` table from that version may
+also exist.
+
+A result (`result_json`) has: `author`, `overall_percent`, `overall_justification`,
+`subareas[] {name, weight, ai_score, similarity_score, combined_score, justification,
+evidence[] {id, title, year, doi}}`, `method {model, similarity_backend, ai_weight,
+papers_considered}`, `cache {source, fetched_at}`.
+
+## 9. Testing
+
+- `python -m pytest -q` runs 5 offline tests. OpenAlex functions are monkeypatched; Claude is
+  replaced by a real `anthropic.Anthropic` client over an `httpx2.MockTransport` (the SDK uses
+  `httpx2`, not `httpx`), so the request shape (model, effort, fallbacks, JSON schema) is checked.
+- Covered: discipline CRUD, pool add/remove, whole-pool and subset runs, result reuse, re-scoring
+  after an edit, discovery, input validation, cut-off Claude output, stale-cache fallback when
+  OpenAlex is down, migration of an old database.
+- Live check (2026-12-08, owner's PC, "Machine learning" discipline, 6 subareas, 25 s for 3
+  researchers): Hinton 81.9%, LeCun 80.3%, Rattan Lal (soil science) 10.4%.
+
+## 10. Known limitations and open items
+
+1. **Similarity floor.** With TF-IDF, an unrelated researcher still gets 12-29 similarity points
+   per subarea (word coincidences such as "deep tillage"). Options: raise the TF-IDF `lo`
+   calibration, or install sentence-transformers (consider `allenai-specter`, trained on
+   scientific papers). Calibrate on researchers whose fit the committee already knows.
+2. **Default guesses not yet confirmed:** `AI_WEIGHT=0.6`, `CACHE_MAX_AGE_DAYS=30`, top-5 /
+   top-8 paper counts, `MAX_WORKS_PER_AUTHOR=1000`, Claude effort `medium`.
+3. **Discovery query** uses only the subarea name; using keywords, or OpenAlex topic IDs, may
+   give better candidates.
+4. **No accounts or access control.** Anyone who can reach the server can edit disciplines and
+   spend Claude credits. Needed before Ubuntu deployment (at minimum a reverse proxy with basic
+   auth, or app login).
+5. **Background runs are in-process:** use one uvicorn worker; a restart interrupts runs. A job
+   queue would be needed for multiple workers.
+6. **Cost:** one Claude call per researcher per ranking plus one per discipline version. No
+   per-user budget or cap yet.
+7. **Subareas are not hand-editable;** only the description is. Editing subarea names/weights
+   directly would be a natural next feature.
+8. **Co-authored papers** are stored once per author (fine for scoring, duplicates storage).
+9. **No export** (CSV/PDF) of rankings yet.
+
+## 11. Deployment notes (Ubuntu, not done yet)
+
+Suggested shape: clone the repo, create a venv, install `requirements.txt`, put `.env` on the
+server only, run `uvicorn app.main:app --host 127.0.0.1 --port 8010 --workers 1` under a systemd
+service, and put nginx (with HTTPS and authentication) in front. Back up `data/cache.sqlite3`.
