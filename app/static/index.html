@@ -3,153 +3,325 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Researcher-to-field matcher</title>
+<title>Researcher-to-discipline matcher</title>
 <style>
-  :root { --fg:#1d2330; --muted:#5d6675; --line:#dde1e7; --accent:#2457c5; --bg:#f6f7f9; --ok:#1f8a4c; --mid:#c78a10; --low:#b8402f; }
+  :root { --fg:#1d2330; --muted:#5d6675; --line:#dde1e7; --accent:#2457c5; --accent-soft:#eef3fd; --bg:#f6f7f9; --ok:#1f8a4c; --mid:#c78a10; --low:#b8402f; }
   * { box-sizing:border-box; }
   body { margin:0; font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; color:var(--fg); background:var(--bg); }
-  main { max-width:960px; margin:0 auto; padding:24px 16px 64px; }
-  h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:17px; margin:0 0 12px; }
-  .sub { color:var(--muted); margin:0 0 24px; }
+  header { padding:14px 24px; border-bottom:1px solid var(--line); background:#fff; display:flex; justify-content:space-between; align-items:baseline; gap:16px; }
+  header h1 { font-size:18px; margin:0; } header .meta { font-size:13px; }
+  .layout { display:grid; grid-template-columns:270px 1fr; min-height:calc(100vh - 53px); }
+  nav { border-right:1px solid var(--line); background:#fff; padding:16px; }
+  nav h3 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:16px 0 6px; }
+  nav h3:first-child { margin-top:0; }
+  .navitem { display:block; width:100%; text-align:left; background:none; color:var(--fg); border:0; padding:7px 10px; border-radius:6px; cursor:pointer; font:inherit; }
+  .navitem:hover { background:var(--bg); } .navitem.active { background:var(--accent-soft); color:var(--accent); font-weight:600; }
+  main { padding:24px; max-width:1000px; }
   section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:16px; }
+  h2 { font-size:20px; margin:0 0 6px; } h4 { font-size:15px; margin:0 0 10px; }
   input[type=text], textarea { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:7px; font:inherit; }
-  textarea { min-height:130px; resize:vertical; }
-  button { background:var(--accent); color:#fff; border:0; border-radius:7px; padding:9px 16px; font:inherit; cursor:pointer; }
+  textarea { min-height:140px; resize:vertical; }
+  button.btn { background:var(--accent); color:#fff; border:0; border-radius:7px; padding:8px 14px; font:inherit; cursor:pointer; }
+  button.btn.sec { background:#fff; color:var(--fg); border:1px solid var(--line); }
+  button.btn.danger { background:#fff; color:var(--low); border:1px solid var(--line); }
+  button.btn.small { padding:4px 10px; font-size:13px; }
   button:disabled { opacity:.5; cursor:default; }
-  .row { display:flex; gap:8px; } .row input { flex:1; }
-  .cands { display:grid; gap:8px; margin-top:12px; }
-  .cand { border:1px solid var(--line); border-radius:8px; padding:10px 12px; cursor:pointer; }
-  .cand:hover { border-color:var(--accent); } .cand.sel { border-color:var(--accent); background:#eef3fd; }
-  .cand b { font-size:15px; } .meta { color:var(--muted); font-size:13px; }
-  .err { color:var(--low); margin-top:8px; } .hint { color:var(--muted); font-size:13px; margin-top:6px; }
-  .big { font-size:44px; font-weight:700; line-height:1; }
-  .sa { border-top:1px solid var(--line); padding:14px 0; } .sa:first-of-type { border-top:0; }
-  .sa-h { display:flex; justify-content:space-between; gap:12px; align-items:baseline; }
-  .bar { height:8px; background:#e9ecf1; border-radius:4px; overflow:hidden; margin:6px 0; }
-  .bar > div { height:100%; }
-  .nums { font-size:13px; color:var(--muted); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; } .row .grow { flex:1; min-width:200px; }
+  .spread { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+  .meta { color:var(--muted); font-size:13px; } .err { color:var(--low); margin-top:8px; font-size:14px; }
+  .desc { white-space:pre-wrap; margin:8px 0 0; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .chip { background:var(--bg); border:1px solid var(--line); border-radius:999px; padding:3px 10px; font-size:13px; }
+  table { width:100%; border-collapse:collapse; }
+  th { text-align:left; font-size:12px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; padding:6px 8px; border-bottom:1px solid var(--line); }
+  td { padding:8px; border-bottom:1px solid var(--line); vertical-align:top; font-size:14px; }
+  tr.click { cursor:pointer; } tr.click:hover td { background:#fafbfc; }
+  .pct { font-weight:700; font-size:16px; }
+  .bar { height:7px; background:#e9ecf1; border-radius:4px; overflow:hidden; margin:4px 0; min-width:60px; } .bar > div { height:100%; }
+  .minibars { display:grid; gap:2px; min-width:180px; } .minibars .lbl { font-size:12px; color:var(--muted); display:flex; justify-content:space-between; gap:6px; }
+  .detail td { background:#fbfcfd; }
+  .sa { padding:10px 0; border-top:1px solid var(--line); } .sa:first-child { border-top:0; }
   .ev { font-size:13px; margin:6px 0 0 18px; padding:0; }
-  .hist td { padding:4px 8px 4px 0; font-size:14px; } .hist a { color:var(--accent); cursor:pointer; }
-  label.chk { font-size:14px; color:var(--muted); display:inline-flex; gap:6px; align-items:center; margin-right:12px; }
+  .progress { height:10px; background:#e9ecf1; border-radius:5px; overflow:hidden; margin:8px 0; } .progress > div { height:100%; background:var(--accent); transition:width .4s; }
+  .choice { display:flex; flex-direction:column; gap:6px; margin:6px 0 12px; } .choice label { display:flex; gap:8px; align-items:center; }
+  .picklist { max-height:220px; overflow:auto; border:1px solid var(--line); border-radius:7px; padding:6px 10px; margin:4px 0 0 24px; }
+  .picklist label { display:flex; gap:8px; padding:3px 0; font-size:14px; }
+  .empty { color:var(--muted); padding:8px 0; }
+  select { font:inherit; padding:4px 6px; border-radius:6px; border:1px solid var(--line); }
 </style>
 </head>
 <body>
-<main>
-  <h1>Researcher-to-field matcher</h1>
-  <p class="sub">Estimate how well a researcher's publications match a scientific field. Papers come from OpenAlex; the field is broken into subareas and scored by Claude plus text similarity.</p>
-
-  <section>
-    <h2>1. Find the researcher</h2>
-    <div class="row">
-      <input id="q" type="text" placeholder="Name, ORCID iD (0000-0002-...) or OpenAlex ID (A123...)">
-      <button id="searchBtn">Search</button>
-    </div>
-    <div class="hint">Names can match several people. Pick the right one by institution, topics and ORCID.</div>
-    <div id="searchErr" class="err"></div>
-    <div id="cands" class="cands"></div>
-  </section>
-
-  <section>
-    <h2>2. Describe the field</h2>
-    <textarea id="field" placeholder="Paste the field or position description, e.g. the scope of the committee's discipline."></textarea>
-    <div style="margin-top:10px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap">
-      <label class="chk"><input type="checkbox" id="refresh"> Re-fetch papers even if cached</label>
-      <button id="assessBtn" disabled>Assess match</button>
-    </div>
-    <div id="assessErr" class="err"></div>
-    <div id="status" class="hint"></div>
-  </section>
-
-  <section id="result" hidden></section>
-
-  <section>
-    <h2>Recent assessments</h2>
-    <table class="hist" id="hist"></table>
-  </section>
-</main>
+<header>
+  <h1>Researcher-to-discipline matcher</h1>
+  <span class="meta" id="statusLine"></span>
+</header>
+<div class="layout">
+  <nav>
+    <h3>Disciplines</h3>
+    <div id="discList"></div>
+    <button class="navitem" id="newDiscBtn">+ New discipline</button>
+    <h3>Researchers</h3>
+    <button class="navitem" id="poolNav">Researcher pool</button>
+  </nav>
+  <main id="main"></main>
+</div>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-let selected = null;
+const color = (v) => v >= 70 ? "var(--ok)" : v >= 40 ? "var(--mid)" : "var(--low)";
+const fmtDate = (t) => t ? new Date(t * 1000).toLocaleString() : "";
+const state = { view: null, disc: null, pool: [], disciplines: [], pollTimer: null, run: null, open: new Set() };
 
-async function api(path, opts) {
+async function api(path, opts = {}) {
+  if (opts.json !== undefined) { opts.body = JSON.stringify(opts.json); opts.headers = { "Content-Type": "application/json" }; delete opts.json; }
   const r = await fetch(path, opts);
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.detail ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail)) : r.statusText);
+  if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : (body.detail ? JSON.stringify(body.detail) : r.statusText));
   return body;
 }
+function stopPolling() { if (state.pollTimer) { clearTimeout(state.pollTimer); state.pollTimer = null; } }
 
-function updateAssessBtn() { $("assessBtn").disabled = !(selected && $("field").value.trim().length >= 20); }
+// ---------- navigation ----------
+async function loadDisciplines() {
+  state.disciplines = (await api("/api/disciplines")).results;
+  $("discList").innerHTML = state.disciplines.map(d =>
+    `<button class="navitem ${state.view === "disc" && state.disc?.id === d.id ? "active" : ""}" data-id="${d.id}">${esc(d.title)}</button>`).join("")
+    || `<div class="meta" style="padding:4px 10px">None yet.</div>`;
+  $("discList").querySelectorAll("button").forEach(b => b.onclick = () => showDiscipline(+b.dataset.id));
+  $("poolNav").classList.toggle("active", state.view === "pool");
+}
+async function loadPool() { state.pool = (await api("/api/pool")).results; $("poolNav").textContent = `Researcher pool (${state.pool.length})`; }
 
-async function search() {
-  $("searchErr").textContent = ""; $("cands").innerHTML = ""; selected = null; updateAssessBtn();
-  const q = $("q").value.trim(); if (!q) return;
-  $("searchBtn").disabled = true;
+// ---------- discipline form ----------
+function showDisciplineForm(d) {
+  stopPolling(); state.view = "form"; loadDisciplines();
+  $("main").innerHTML = `
+    <section>
+      <h2>${d ? "Edit discipline" : "New discipline"}</h2>
+      <p class="meta">Describe the discipline the way a committee would: scope, core topics, methods. The text is broken into weighted subareas that every researcher is scored against.</p>
+      <label class="meta">Title</label>
+      <input type="text" id="fTitle" value="${esc(d?.title)}" placeholder="e.g. Computational Neuroscience">
+      <label class="meta" style="display:block; margin-top:10px">Description</label>
+      <textarea id="fDesc" placeholder="Paste or write the discipline description">${esc(d?.description)}</textarea>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="fSave">Save</button>
+        <button class="btn sec" id="fCancel">Cancel</button>
+        ${d ? `<span class="meta">Editing the text re-generates the subareas; earlier rankings stay in the history.</span>` : ""}
+      </div>
+      <div class="err" id="fErr"></div>
+    </section>`;
+  $("fCancel").onclick = () => d ? showDiscipline(d.id) : (state.disciplines[0] ? showDiscipline(state.disciplines[0].id) : showPool());
+  $("fSave").onclick = async () => {
+    try {
+      const json = { title: $("fTitle").value.trim(), description: $("fDesc").value.trim() };
+      const saved = await api(d ? `/api/disciplines/${d.id}` : "/api/disciplines", { method: d ? "PUT" : "POST", json });
+      showDiscipline(saved.id);
+    } catch (e) { $("fErr").textContent = e.message; }
+  };
+}
+
+// ---------- discipline view ----------
+async function showDiscipline(id, runId) {
+  stopPolling(); state.view = "disc"; state.open = new Set();
+  const [d] = await Promise.all([api(`/api/disciplines/${id}`), loadPool()]);
+  state.disc = d; loadDisciplines();
+  const subareas = d.decomposition_current && d.decomposition ? d.decomposition.subareas : null;
+  $("main").innerHTML = `
+    <section>
+      <div class="spread">
+        <div><h2>${esc(d.title)}</h2><div class="meta">Last edited ${fmtDate(d.updated_at)}</div></div>
+        <div class="row"><button class="btn sec small" id="editBtn">Edit</button><button class="btn danger small" id="delBtn">Delete</button></div>
+      </div>
+      <p class="desc">${esc(d.description)}</p>
+      <div style="margin-top:12px">
+        <div class="meta">Subareas used for scoring</div>
+        <div class="chips" id="chips">${subareas ? subareas.map(s => `<span class="chip" title="${esc(s.description)}">${esc(s.name)} · ${Math.round(s.weight * 100)}%</span>`).join("")
+          : `<span class="meta">Not generated yet: they are created by Claude on the first ranking, or now:</span> <button class="btn sec small" id="analyzeBtn">Generate subareas</button>`}</div>
+        <div class="err" id="anErr"></div>
+      </div>
+    </section>
+
+    <section>
+      <h4>Rank researchers against this discipline</h4>
+      <div class="choice">
+        <label><input type="radio" name="scope" value="all" checked> All researchers in the pool (${state.pool.length})</label>
+        <label><input type="radio" name="scope" value="some"> Only selected researchers</label>
+        <div class="picklist" id="pick" hidden>${state.pool.map(a => `<label><input type="checkbox" value="${esc(a.id)}"> ${esc(a.name)} <span class="meta">${esc(a.institutions[0] || "")}</span></label>`).join("") || `<div class="meta">The pool is empty.</div>`}</div>
+      </div>
+      <div class="row">
+        <button class="btn" id="runBtn" ${state.pool.length ? "" : "disabled"}>Rank</button>
+        <label class="meta" style="display:flex; gap:6px; align-items:center"><input type="checkbox" id="refresh"> Re-fetch papers and re-score even if cached</label>
+      </div>
+      ${state.pool.length ? "" : `<p class="meta">The pool is empty. Add researchers in <a href="#" id="toPool">Researcher pool</a> or with <b>Find researchers</b> below.</p>`}
+      <div class="err" id="runErr"></div>
+    </section>
+
+    <section id="runSec" ${d.runs.length ? "" : "hidden"}>
+      <div class="spread">
+        <h4 id="runTitle">Ranking</h4>
+        <select id="runPick">${d.runs.map(r => `<option value="${r.id}">${fmtDate(r.created_at)} · ${r.total} researchers · ${esc(r.status)}${r.discipline_key && r.discipline_key !== d.key ? " · older text" : ""}</option>`).join("")}</select>
+      </div>
+      <div id="runBody"></div>
+    </section>
+
+    <section>
+      <div class="spread">
+        <div><h4>Find researchers</h4><div class="meta">Suggests OpenAlex authors with the most papers matching this discipline's subareas in recent years. Add the ones you want to the pool.</div></div>
+        <div class="row"><select id="since"><option value="5">last 5 years</option><option value="10" selected>last 10 years</option><option value="20">last 20 years</option></select><button class="btn sec" id="discBtn">Find</button></div>
+      </div>
+      <div class="err" id="discErr"></div>
+      <div id="discRes"></div>
+    </section>`;
+
+  $("editBtn").onclick = () => showDisciplineForm(d);
+  $("delBtn").onclick = async () => { if (!window.confirm(`Delete "${d.title}" and its rankings?`)) return; await api(`/api/disciplines/${d.id}`, { method: "DELETE" }); state.disc = null; await loadDisciplines(); state.disciplines[0] ? showDiscipline(state.disciplines[0].id) : showPool(); };
+  if ($("analyzeBtn")) $("analyzeBtn").onclick = async (ev) => {
+    ev.target.disabled = true; ev.target.textContent = "Generating…";
+    try { await api(`/api/disciplines/${d.id}/analyze`, { method: "POST" }); showDiscipline(d.id); }
+    catch (e) { $("anErr").textContent = e.message; ev.target.disabled = false; ev.target.textContent = "Generate subareas"; }
+  };
+  if ($("toPool")) $("toPool").onclick = (e) => { e.preventDefault(); showPool(); };
+  document.querySelectorAll("input[name=scope]").forEach(r => r.onchange = () => $("pick").hidden = r.value !== "some" || !r.checked);
+  $("runBtn").onclick = startRun;
+  $("runPick").onchange = () => loadRun(+$("runPick").value);
+  $("discBtn").onclick = discover;
+  const first = runId || d.runs[0]?.id;
+  if (first) loadRun(first);
+}
+
+async function startRun() {
+  $("runErr").textContent = "";
+  const some = document.querySelector("input[name=scope]:checked").value === "some";
+  const ids = some ? [...document.querySelectorAll("#pick input:checked")].map(i => i.value) : null;
+  if (some && !ids.length) { $("runErr").textContent = "Select at least one researcher."; return; }
   try {
-    const { results } = await api("/api/authors/search?q=" + encodeURIComponent(q));
-    if (!results.length) { $("searchErr").textContent = "No matching researchers found."; return; }
-    for (const a of results) {
-      const d = document.createElement("div"); d.className = "cand";
-      d.innerHTML = `<b>${esc(a.name)}</b> <span class="meta">${a.orcid ? "ORCID " + esc(a.orcid) + " · " : ""}${esc(a.id)}</span>
-        <div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")} · ${a.works_count} works · ${a.cited_by_count} citations</div>
-        <div class="meta">${esc(a.top_topics.join(", "))}</div>`;
-      d.onclick = () => { document.querySelectorAll(".cand").forEach(x => x.classList.remove("sel")); d.classList.add("sel"); selected = a; updateAssessBtn(); };
-      $("cands").appendChild(d);
-    }
-    if (results.length === 1) $("cands").firstChild.click();
-  } catch (e) { $("searchErr").textContent = e.message; }
-  finally { $("searchBtn").disabled = false; }
+    $("runBtn").disabled = true;
+    const { run_id } = await api(`/api/disciplines/${state.disc.id}/runs`, { method: "POST", json: { author_ids: ids, force_refresh: $("refresh").checked } });
+    showDiscipline(state.disc.id, run_id);
+  } catch (e) { $("runErr").textContent = e.message; $("runBtn").disabled = false; }
 }
 
-const color = (v) => v >= 70 ? "var(--ok)" : v >= 40 ? "var(--mid)" : "var(--low)";
-
-function render(r) {
-  const el = $("result"); el.hidden = false;
-  const fetched = r.cache?.fetched_at ? new Date(r.cache.fetched_at * 1000).toLocaleString() : "?";
-  el.innerHTML = `
-    <h2>${esc(r.author.name)} → ${esc(r.field_name)}</h2>
-    <div style="display:flex; gap:20px; align-items:center; margin-bottom:12px">
-      <div class="big" style="color:${color(r.overall_percent)}">${r.overall_percent}%</div>
-      <div>${esc(r.overall_justification)}</div>
-    </div>
-    <div class="nums">Based on ${r.method.papers_considered} papers (${esc(r.cache.source)}, fetched ${esc(fetched)}).
-      Each subarea score = ${Math.round(r.method.ai_weight*100)}% Claude judgment + ${Math.round((1-r.method.ai_weight)*100)}% text similarity (${esc(r.method.similarity_backend)}); overall = weighted by subarea importance.</div>
-    ${r.subareas.map(s => `
-      <div class="sa">
-        <div class="sa-h"><b>${esc(s.name)}</b><span><b>${s.combined_score}%</b> <span class="nums">weight ${Math.round(s.weight*100)}%</span></span></div>
-        <div class="bar"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div>
-        <div class="nums">Claude ${s.ai_score} · similarity ${s.similarity_score} — ${esc(s.description)}</div>
-        <div style="margin-top:6px">${esc(s.justification)}</div>
-        ${s.evidence.length ? `<ul class="ev">${s.evidence.map(e => `<li>${e.doi ? `<a href="${esc(e.doi)}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)} (${esc(e.year)})</li>`).join("")}</ul>` : ""}
-      </div>`).join("")}`;
-  el.scrollIntoView({ behavior: "smooth" });
+async function loadRun(runId, wasRunning = false) {
+  stopPolling();
+  let r;
+  try { r = await api(`/api/runs/${runId}`); } catch (e) { $("runBody").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  if (state.view !== "disc" || !$("runBody")) return;
+  $("runSec").hidden = false; $("runPick").value = String(runId);
+  const running = !["done", "failed", "interrupted"].includes(r.status);
+  // When a run finishes, redraw the page so the subareas and run list are current.
+  if (wasRunning && !running) { showDiscipline(state.disc.id, runId); return; }
+  const opt = $("runPick").selectedOptions[0];
+  if (opt) opt.textContent = opt.textContent.replace(/· (queued|running|analyzing discipline)/, "· " + r.status);
+  const pct = r.total ? Math.round(100 * r.done / r.total) : 0;
+  const ok = r.ranking.filter(x => x.status === "done");
+  const errs = r.ranking.filter(x => x.status !== "done");
+  $("runTitle").textContent = running ? "Ranking in progress" : "Ranking";
+  $("runBody").innerHTML = `
+    ${running ? `<div class="meta">${esc(r.status === "analyzing discipline" ? "Breaking the discipline into subareas…" : `Scored ${r.done} of ${r.total} researchers…`)}</div><div class="progress"><div style="width:${pct}%"></div></div>` : ""}
+    ${r.status === "failed" ? `<div class="err">Run failed: ${esc(r.error)}</div>` : ""}
+    ${r.status === "interrupted" ? `<div class="err">This run was interrupted by a server restart; ${r.total - r.done} researchers were not scored.</div>` : ""}
+    ${ok.length ? `<table>
+      <thead><tr><th>#</th><th>Researcher</th><th>Match</th><th>Subareas</th></tr></thead>
+      <tbody>${ok.map((x, i) => rankRow(x, i)).join("")}</tbody></table>` : (running ? "" : `<div class="empty">No results.</div>`)}
+    ${errs.length ? `<div style="margin-top:10px">${errs.map(x => `<div class="err">${esc(x.name)}: ${esc(x.error)}</div>`).join("")}</div>` : ""}
+    ${running && r.pending.length ? `<div class="meta" style="margin-top:8px">Waiting: ${r.pending.map(p => esc(p.name)).join(", ")}</div>` : ""}`;
+  $("runBody").querySelectorAll("tr.click").forEach(tr => tr.onclick = () => {
+    const id = tr.dataset.id; state.open.has(id) ? state.open.delete(id) : state.open.add(id);
+    const det = $("runBody").querySelector(`tr.detail[data-id="${CSS.escape(id)}"]`); det.hidden = !state.open.has(id);
+  });
+  if (running) state.pollTimer = setTimeout(() => loadRun(runId, true), 2500);
 }
 
-async function assess() {
-  $("assessErr").textContent = ""; $("assessBtn").disabled = true;
-  $("status").textContent = "Collecting papers and asking Claude… this can take a minute for prolific authors.";
+function rankRow(x, i) {
+  const res = x.result, a = res.author;
+  const top = [...res.subareas].sort((p, q) => q.weight - p.weight);
+  return `<tr class="click" data-id="${esc(x.author_id)}">
+      <td>${i + 1}</td>
+      <td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · click for details</div></td>
+      <td><span class="pct" style="color:${color(res.overall_percent)}">${res.overall_percent}%</span><div class="bar"><div style="width:${res.overall_percent}%; background:${color(res.overall_percent)}"></div></div></td>
+      <td><div class="minibars">${top.map(s => `<div><div class="lbl"><span>${esc(s.name)}</span><span>${s.combined_score}</span></div><div class="bar" style="margin:0"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div></div>`).join("")}</div></td>
+    </tr>
+    <tr class="detail" data-id="${esc(x.author_id)}" ${state.open.has(x.author_id) ? "" : "hidden"}><td></td><td colspan="3">
+      <p style="margin:0 0 6px">${esc(res.overall_justification)}</p>
+      ${res.subareas.map(s => `<div class="sa"><div class="spread"><b>${esc(s.name)}</b><span><b>${s.combined_score}%</b> <span class="meta">Claude ${s.ai_score} · similarity ${s.similarity_score} · weight ${Math.round(s.weight * 100)}%</span></span></div>
+        <div>${esc(s.justification)}</div>
+        ${s.evidence.length ? `<ul class="ev">${s.evidence.map(e => `<li>${e.doi ? `<a href="${esc(e.doi)}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)} (${esc(e.year)})</li>`).join("")}</ul>` : ""}</div>`).join("")}
+      <div class="meta" style="margin-top:6px">Score per subarea = ${Math.round(res.method.ai_weight * 100)}% Claude + ${Math.round((1 - res.method.ai_weight) * 100)}% text similarity (${esc(res.method.similarity_backend)}); overall weighted by subarea. Papers ${esc(res.cache?.source || "")} ${fmtDate(res.cache?.fetched_at)}.</div>
+    </td></tr>`;
+}
+
+async function discover() {
+  $("discErr").textContent = ""; $("discBtn").disabled = true; $("discBtn").textContent = "Searching…";
   try {
-    const r = await api("/api/assess", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ author_id: selected.id, field_description: $("field").value.trim(), force_refresh: $("refresh").checked }) });
-    render(r); loadHistory();
-  } catch (e) { $("assessErr").textContent = e.message; }
-  finally { $("status").textContent = ""; updateAssessBtn(); }
+    const { results } = await api(`/api/disciplines/${state.disc.id}/discover?since_years=${$("since").value}`);
+    $("discRes").innerHTML = results.length ? `<table><thead><tr><th>Researcher</th><th>Matching papers</th><th></th></tr></thead><tbody>${results.map(a => `
+      <tr><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div></td>
+        <td>${a.matching_papers}<div class="meta">${a.works_count} total</div></td>
+        <td>${a.in_pool ? `<span class="meta">In pool</span>` : `<button class="btn sec small" data-add="${esc(a.id)}">Add</button>`}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">No suggestions found.</div>`;
+    bindAddButtons($("discRes"), () => showDiscipline(state.disc.id));
+  } catch (e) { $("discErr").textContent = e.message; }
+  finally { $("discBtn").disabled = false; $("discBtn").textContent = "Find"; }
 }
 
-async function loadHistory() {
-  try {
-    const { results } = await api("/api/assessments");
-    $("hist").innerHTML = results.length ? results.map(h => `<tr><td><a data-id="${h.id}">${esc(h.author_name)}</a></td><td><b>${h.overall_percent}%</b></td><td class="nums">${esc(h.field_description.slice(0, 90))}</td><td class="nums">${new Date(h.created_at*1000).toLocaleDateString()}</td></tr>`).join("") : `<tr><td class="nums">None yet.</td></tr>`;
-    $("hist").querySelectorAll("a[data-id]").forEach(a => a.onclick = async () => render(await api("/api/assessments/" + a.dataset.id)));
-  } catch {}
+function bindAddButtons(root, after) {
+  root.querySelectorAll("button[data-add]").forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = "Adding…";
+    try { await api("/api/pool", { method: "POST", json: { author_id: b.dataset.add } }); b.replaceWith(Object.assign(document.createElement("span"), { className: "meta", textContent: "Added" })); await loadPool(); after && after(); }
+    catch (e) { b.disabled = false; b.textContent = "Add"; alertInline(root, e.message); }
+  });
+}
+function alertInline(root, msg) { const d = document.createElement("div"); d.className = "err"; d.textContent = msg; root.prepend(d); }
+
+// ---------- pool view ----------
+async function showPool() {
+  stopPolling(); state.view = "pool"; await loadPool(); loadDisciplines();
+  $("main").innerHTML = `
+    <section>
+      <h2>Researcher pool</h2>
+      <p class="meta">Researchers you add here are available for ranking against any discipline. Their papers are fetched from OpenAlex once and refreshed when older than the cache limit.</p>
+      <div class="row"><input class="grow" type="text" id="q" placeholder="Name, ORCID iD (0000-0002-...) or OpenAlex ID (A123...)"><button class="btn" id="searchBtn">Search</button></div>
+      <div class="meta" style="margin-top:4px">Names can match several people: check institution, topics and ORCID before adding.</div>
+      <div class="err" id="sErr"></div>
+      <div id="sRes"></div>
+    </section>
+    <section>
+      <h4>In the pool (${state.pool.length})</h4>
+      ${state.pool.length ? `<table><thead><tr><th>Researcher</th><th>Papers</th><th>Fetched</th><th></th></tr></thead><tbody>${state.pool.map(a => `
+        <tr><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div></td>
+          <td>${a.cached_papers}</td><td class="meta">${fmtDate(a.works_fetched_at)}</td>
+          <td><button class="btn danger small" data-rm="${esc(a.id)}">Remove</button></td></tr>`).join("")}</tbody></table>`
+        : `<div class="empty">No researchers yet. Search above, or open a discipline and use Find researchers.</div>`}
+    </section>`;
+  const search = async () => {
+    $("sErr").textContent = ""; $("sRes").innerHTML = ""; const q = $("q").value.trim(); if (!q) return;
+    $("searchBtn").disabled = true;
+    try {
+      const { results } = await api("/api/authors/search?q=" + encodeURIComponent(q));
+      $("sRes").innerHTML = results.length ? `<table style="margin-top:10px"><tbody>${results.map(a => `
+        <tr><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${a.works_count} works · ${a.cited_by_count} citations</div><div class="meta">${esc(a.top_topics.join(", "))}</div></td>
+          <td style="width:90px">${a.in_pool ? `<span class="meta">In pool</span>` : `<button class="btn sec small" data-add="${esc(a.id)}">Add</button>`}</td></tr>`).join("")}</tbody></table>`
+        : `<div class="empty">No matching researchers found.</div>`;
+      bindAddButtons($("sRes"), refreshPoolTable);
+    } catch (e) { $("sErr").textContent = e.message; }
+    finally { $("searchBtn").disabled = false; }
+  };
+  const refreshPoolTable = async () => { const q = $("q").value, res = $("sRes").innerHTML; await showPool(); $("q").value = q; $("sRes").innerHTML = res; bindAddButtons($("sRes"), refreshPoolTable); };
+  $("searchBtn").onclick = search;
+  $("q").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
+  document.querySelectorAll("button[data-rm]").forEach(b => b.onclick = async () => { await api(`/api/pool/${b.dataset.rm}`, { method: "DELETE" }); showPool(); });
 }
 
-$("searchBtn").onclick = search;
-$("q").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
-$("field").addEventListener("input", updateAssessBtn);
-$("assessBtn").onclick = assess;
-api("/api/status").then(s => { if (!s.claude_key_configured) $("status").textContent = "Note: no ANTHROPIC_API_KEY is set on the server, so assessments will fail until it is configured."; }).catch(() => {});
-loadHistory();
+// ---------- start ----------
+$("newDiscBtn").onclick = () => showDisciplineForm(null);
+$("poolNav").onclick = showPool;
+(async () => {
+  api("/api/status").then(s => { $("statusLine").textContent = s.claude_key_configured ? `Model ${s.model}` : "No ANTHROPIC_API_KEY set on the server: rankings will fail until it is added to .env"; }).catch(() => {});
+  await Promise.all([loadDisciplines(), loadPool()]);
+  if (state.disciplines.length) showDiscipline(state.disciplines[0].id);
+  else if (!state.pool.length) showDisciplineForm(null);
+  else showPool();
+})();
 </script>
 </body>
 </html>

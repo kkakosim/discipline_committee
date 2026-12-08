@@ -1,5 +1,6 @@
 """Offline tests: OpenAlex and Claude are both faked, so no network or key is needed."""
 import json
+import time
 
 import anthropic
 import httpx2
@@ -31,11 +32,15 @@ JUDGE = {"subareas": [
 ], "overall_justification": "Good fit for robot learning; weak on vision."}
 
 
+calls_by_kind = {"decompose": 0, "judge": 0}
+
+
 def fake_claude(requests_seen):
     def handler(request):
         body = json.loads(request.content)
         requests_seen.append(body)
         out = DECOMP if "field_description" in body["messages"][0]["content"] else JUDGE
+        calls_by_kind["decompose" if out is DECOMP else "judge"] += 1
         return httpx2.Response(200, json={
             "id": "msg_1", "type": "message", "role": "assistant", "model": body["model"],
             "content": [{"type": "text", "text": json.dumps(out)}],
@@ -57,7 +62,11 @@ def env(tmp_path, monkeypatch):
         calls["works"] += 1
         return WORKS
     monkeypatch.setattr(openalex, "fetch_works", fetch_works)
-    monkeypatch.setattr(openalex, "get_author", lambda aid: {"id": aid, "name": "Ada Example", "orcid": None,
+    calls_by_kind.update(decompose=0, judge=0)
+    monkeypatch.setattr(openalex, "discover_authors", lambda queries, since, limit=25: [
+        {"id": "A777", "name": "Found Person", "orcid": None, "works_count": 40, "cited_by_count": 9,
+         "institutions": ["Lab"], "top_topics": ["Robotics"], "alternative_names": [], "discover_score": 1.0, "matching_papers": 12}])
+    monkeypatch.setattr(openalex, "get_author", lambda aid: {"id": aid, "name": f"Ada {aid}", "orcid": None,
         "works_count": 2, "cited_by_count": 60, "institutions": ["Uni"], "top_topics": ["Robotics"], "alternative_names": []})
     seen = []
     llm._client.cache_clear()
@@ -69,38 +78,63 @@ def test_reconstruct_abstract():
     assert openalex.reconstruct_abstract({"hello": [0], "world": [1, 3], "big": [2]}) == "hello world big world"
 
 
-def test_assess_end_to_end(env):
+def wait_run(c, run_id):
+    for _ in range(200):
+        r = c.get(f"/api/runs/{run_id}").json()
+        if r["status"] in ("done", "failed", "interrupted"):
+            return r
+        time.sleep(0.02)
+    raise AssertionError("run did not finish")
+
+
+def test_discipline_pool_and_ranking(env):
     calls, seen = env
-    r = service.assess("A123", "Robot learning: RL for manipulation, plus perception.")
-    assert [s["name"] for s in r["subareas"]] == ["Reinforcement learning for robots", "Computer vision"]
-    assert r["subareas"][0]["weight"] == 0.75  # weights normalized
-    assert r["subareas"][0]["ai_score"] == 85
-    # Similarity must rank the robotics paper above the soil paper for the RL subarea.
-    assert r["subareas"][0]["similarity_score"] > r["subareas"][1]["similarity_score"]
-    assert r["subareas"][0]["evidence"][0]["id"] == "W1"
-    assert 0 <= r["overall_percent"] <= 100
-    # Request shape sent to Claude.
-    assert seen[0]["model"] == "claude-opus-5-5"
-    assert seen[0]["output_config"]["effort"] == "medium"
-    assert seen[0]["output_config"]["format"]["type"] == "json_schema"
-    assert seen[0]["fallbacks"] == "default"
-    # Second run uses the cache instead of OpenAlex.
-    r2 = service.assess("A123", "Robot learning again, with a different wording here.")
-    assert calls["works"] == 1 and r2["cache"]["source"] == "cache"
-    service.assess("A123", "Robot learning again, with a different wording here.", force_refresh=True)
-    assert calls["works"] == 2
-
-
-def test_api(env):
     from app.main import app
     c = TestClient(app)
     assert c.get("/").status_code == 200
-    r = c.post("/api/assess", json={"author_id": "A123", "field_description": "Robot learning and perception for manipulation."})
-    assert r.status_code == 200, r.text
-    hist = c.get("/api/assessments").json()["results"]
-    assert hist[0]["author_name"] == "Ada Example"
-    assert c.get(f"/api/assessments/{hist[0]['id']}").json()["overall_percent"] == r.json()["overall_percent"]
-    assert c.post("/api/assess", json={"author_id": "x; drop", "field_description": "short"}).status_code == 422
+
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    assert c.get("/api/disciplines").json()["results"][0]["title"] == "Robot learning"
+
+    # Empty pool: nothing to rank.
+    assert c.post(f"/api/disciplines/{d['id']}/runs", json={}).status_code == 404
+
+    for aid in ("A1", "A2", "A3"):
+        assert c.post("/api/pool", json={"author_id": aid}).status_code == 200
+    assert len(c.get("/api/pool").json()["results"]) == 3
+    assert calls["works"] == 3
+    c.delete("/api/pool/A3")
+    assert [a["id"] for a in c.get("/api/pool").json()["results"]] == ["A1", "A2"]
+
+    # Rank the whole pool.
+    run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+    assert run["status"] == "done" and run["done"] == 2, run
+    top = run["ranking"][0]["result"]
+    assert top["subareas"][0]["weight"] == 0.75 and top["subareas"][0]["ai_score"] == 85
+    assert top["subareas"][0]["similarity_score"] > top["subareas"][1]["similarity_score"]
+    assert top["subareas"][0]["evidence"][0]["id"] == "W1"
+    assert calls_by_kind == {"decompose": 1, "judge": 2}
+    assert seen[0]["model"] == "claude-opus-5-5" and seen[0]["fallbacks"] == "default"
+    assert seen[0]["output_config"]["effort"] == "medium"
+
+    # Re-ranking a selected researcher reuses the cached result: no new Claude calls.
+    run2 = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={"author_ids": ["A1"]}).json()["run_id"])
+    assert run2["done"] == 1 and calls_by_kind == {"decompose": 1, "judge": 2}
+
+    # Editing the discipline text re-generates subareas and re-scores.
+    c.put(f"/api/disciplines/{d['id']}", json={"title": "Robot learning", "description": "Edited: reinforcement learning for robots and vision."})
+    assert c.get(f"/api/disciplines/{d['id']}").json()["decomposition_current"] is False
+    wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={"author_ids": ["A1"]}).json()["run_id"])
+    assert calls_by_kind == {"decompose": 2, "judge": 3}
+    assert len(c.get(f"/api/disciplines/{d['id']}").json()["runs"]) == 3
+
+    # Discover marks who is already in the pool.
+    found = c.get(f"/api/disciplines/{d['id']}/discover").json()["results"]
+    assert found[0]["id"] == "A777" and found[0]["in_pool"] is False
+
+    assert c.post(f"/api/disciplines/{d['id']}/runs", json={"author_ids": ["x; drop"]}).status_code == 422
+    c.delete(f"/api/disciplines/{d['id']}")
+    assert c.get(f"/api/disciplines/{d['id']}").status_code == 404
 
 
 def test_cut_off_claude_answer_is_clear_error(env, monkeypatch):
@@ -120,3 +154,13 @@ def test_stale_cache_used_when_openalex_down(env, monkeypatch):
     monkeypatch.setattr(openalex, "get_author", down)
     _, works, info = service.load_author_works("A123", force_refresh=True)
     assert len(works) == 2 and info["source"] == "cache (refresh failed)"
+
+
+def test_old_database_is_migrated(tmp_path, monkeypatch):
+    import sqlite3
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE authors (id TEXT PRIMARY KEY, profile_json TEXT NOT NULL, works_fetched_at REAL)")
+    con.commit(); con.close()
+    monkeypatch.setattr(db, "settings", config.Settings(db_path=str(path)))
+    assert db.list_pool() == []

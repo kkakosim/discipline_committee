@@ -154,3 +154,46 @@ def fetch_works(author_id: str, max_works: int | None = None) -> list[dict]:
                     break
                 params["page"] += 1
     return works[:max_works]
+
+
+def _get_with(path: str, params: dict[str, Any]) -> dict:
+    with _client() as c:
+        return _get(c, path, params)
+
+
+def discover_authors(queries: list[tuple[str, float]], since_year: int, limit: int = 25) -> list[dict]:
+    """Suggest authors who publish on the given topics.
+
+    queries: (search text, weight) pairs, one per subarea. For each, OpenAlex counts
+    matching works since `since_year` per author (one grouped list query each); counts
+    are combined by weight and the top authors are returned with their profiles.
+    """
+    scores: dict[str, float] = {}
+    hits: dict[str, dict[str, int]] = {}
+    for text, weight in queries:
+        data = _get_with("/works", {
+            "search": text,
+            "filter": f"from_publication_date:{since_year}-01-01",
+            "group_by": "authorships.author.id",
+            "per-page": 200,
+        })
+        groups = data.get("group_by", [])
+        top = max((g.get("count", 0) for g in groups), default=0) or 1
+        for g in groups:
+            key = g.get("key") or ""
+            if not key or key == "unknown":
+                continue
+            aid = short_id(key)
+            scores[aid] = scores.get(aid, 0.0) + weight * g["count"] / top
+            hits.setdefault(aid, {})[text] = g["count"]
+    best = sorted(scores, key=scores.get, reverse=True)[:limit]
+    if not best:
+        return []
+    data = _get_with("/authors", {"filter": "openalex:" + "|".join(best), "per-page": len(best), "select": AUTHOR_FIELDS})
+    profiles = {p["id"]: p for p in (summarize_author(a) for a in data.get("results", []))}
+    out = []
+    for aid in best:
+        if aid in profiles:
+            out.append({**profiles[aid], "discover_score": round(scores[aid], 3),
+                        "matching_papers": sum(hits[aid].values())})
+    return out

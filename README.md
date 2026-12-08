@@ -1,23 +1,34 @@
-# Researcher-to-field matcher
+# Researcher-to-discipline matcher
 
-A small web app that estimates how well a researcher's publications match a scientific field,
-for use by a discipline committee.
+A small web app for a discipline committee: it ranks researchers by how well their publications
+match a scientific discipline.
 
-1. **Find the researcher** by name, ORCID iD or OpenAlex author ID. Names are ambiguous, so the app
-   lists candidates (institution, ORCID, paper count, top topics) and you pick one.
-2. **Collect their papers** (title, abstract, keywords, topics) from [OpenAlex](https://openalex.org).
-   They are cached in a local SQLite database and re-fetched only when older than `CACHE_MAX_AGE_DAYS`
-   (default 30) or when you tick "Re-fetch".
-3. **Describe the field.** Claude breaks the description into 3-8 weighted subareas.
-4. **Score.** For each subarea:
-   - *Similarity score*: text similarity between the subarea and each paper (sentence-transformers if
-     installed, otherwise built-in TF-IDF); the mean of the 5 closest papers, mapped to 0-100.
-   - *Claude score*: Claude reads the 8 most similar papers per subarea plus a profile of the whole
-     record and scores 0-100 with a short justification citing papers.
-   - *Combined* = `AI_WEIGHT` x Claude + (1 - `AI_WEIGHT`) x similarity (default 0.6 / 0.4).
-   The overall percentage is the subarea scores weighted by subarea importance.
+## How it works
 
-Every assessment is saved and listed under "Recent assessments".
+- **Disciplines.** Save a discipline as a title and description; edit it any time. Claude breaks the
+  text into 3-8 weighted subareas (re-generated only after an edit).
+- **Researcher pool.** Add researchers by name, ORCID iD or OpenAlex author ID. Names are ambiguous,
+  so the app lists candidates (institution, ORCID, paper count, topics) and you pick. Their papers
+  (title, abstract, keywords, topics) come from [OpenAlex](https://openalex.org) and are cached in
+  SQLite, re-fetched when older than `CACHE_MAX_AGE_DAYS` (default 30).
+- **Find researchers.** For a discipline, OpenAlex suggests authors with the most recent papers
+  matching its subareas; add the ones you want to the pool.
+- **Rank.** Score the whole pool, or only selected researchers, against a discipline. Runs work in
+  the background with a progress bar; every run is kept in the discipline's history. A researcher
+  already scored against the same discipline text and papers is not re-scored (no extra Claude cost)
+  unless you tick "Re-fetch".
+
+### Scoring
+
+For each subarea:
+- *Similarity score*: text similarity between the subarea and each paper (sentence-transformers if
+  installed, otherwise built-in TF-IDF); the mean of the 5 closest papers, mapped to 0-100.
+- *Claude score*: Claude reads the 8 most similar papers per subarea plus a profile of the whole
+  record and scores 0-100 with a short justification citing papers.
+- *Combined* = `AI_WEIGHT` x Claude + (1 - `AI_WEIGHT`) x similarity (default 0.6 / 0.4).
+
+The overall percentage is the subarea scores weighted by subarea importance. Each researcher costs
+one Claude call per ranking; each discipline edit costs one more.
 
 ## Run locally
 
@@ -34,7 +45,7 @@ cp .env.example .env                  # Windows: copy .env.example .env
 uvicorn app.main:app --reload
 ```
 
-Open http://127.0.0.1:8000.
+Open http://127.0.0.1:8000 (use `--port 8010` if 8000 is taken).
 
 An OpenAlex key is optional; a free one (https://openalex.org) raises the daily budget tenfold.
 
@@ -54,16 +65,18 @@ The tests fake both OpenAlex and Claude, so they need no network or key.
 - **Google Scholar** has no public API, so Scholar profiles cannot be used directly; ORCID iDs work.
 - The similarity-to-percent calibration (`CALIBRATION` in `app/embeddings.py`) is a first guess and
   should be tuned on a few researchers whose fit the committee already knows.
+- Ranking runs execute inside the server process: run uvicorn with a single worker. A restart
+  marks unfinished runs as interrupted.
 - Secrets live only in `.env`, which is git-ignored. The SQLite cache in `data/` is also git-ignored.
 
 ## Layout
 
 ```
-app/openalex.py    author search and paper fetch
-app/db.py          SQLite cache (authors, papers, embeddings, assessments)
+app/openalex.py    author search, paper fetch, researcher discovery
+app/db.py          SQLite (disciplines, pool, papers, embeddings, runs, results)
 app/embeddings.py  similarity (sentence-transformers or TF-IDF)
 app/llm.py         Claude: field decomposition and match judgment
-app/service.py     the scoring pipeline
+app/service.py     pool, disciplines, scoring and background ranking runs
 app/main.py        FastAPI routes
 app/static/        the web page
 ```

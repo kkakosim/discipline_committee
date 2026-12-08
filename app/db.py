@@ -1,9 +1,11 @@
-"""SQLite cache for authors, their papers, embeddings and past assessments."""
+"""SQLite storage: disciplines, the researcher pool, cached papers, embeddings,
+ranking runs and per-researcher assessments."""
 from __future__ import annotations
 
 import json
 import os
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 
@@ -13,7 +15,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS authors (
     id TEXT PRIMARY KEY,
     profile_json TEXT NOT NULL,
-    works_fetched_at REAL
+    works_fetched_at REAL,
+    in_pool INTEGER NOT NULL DEFAULT 0,
+    added_at REAL
 );
 CREATE TABLE IF NOT EXISTS works (
     id TEXT NOT NULL,
@@ -27,23 +31,63 @@ CREATE TABLE IF NOT EXISTS embeddings (
     vector_json TEXT NOT NULL,
     PRIMARY KEY (work_id, model)
 );
-CREATE TABLE IF NOT EXISTS assessments (
+CREATE TABLE IF NOT EXISTS disciplines (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    decomposition_json TEXT,
+    decomposition_key TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    discipline_id INTEGER NOT NULL,
+    discipline_key TEXT,
+    author_ids_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    error TEXT,
+    created_at REAL NOT NULL,
+    finished_at REAL
+);
+CREATE TABLE IF NOT EXISTS results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER,
+    discipline_id INTEGER NOT NULL,
+    discipline_key TEXT NOT NULL,
     author_id TEXT NOT NULL,
-    field_description TEXT NOT NULL,
-    result_json TEXT NOT NULL,
+    status TEXT NOT NULL,          -- done | error
+    overall_percent REAL,
+    result_json TEXT,
+    error TEXT,
     created_at REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS results_lookup ON results (discipline_key, author_id, status);
+CREATE INDEX IF NOT EXISTS results_run ON results (run_id);
 """
+
+_init_lock = threading.Lock()
+_initialized: set[str] = set()
 
 
 @contextmanager
 def connect():
     path = settings.db_path
-    if path != ":memory:":
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    conn = sqlite3.connect(path)
-    conn.executescript(SCHEMA)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    conn = sqlite3.connect(path, timeout=30)
+    conn.row_factory = sqlite3.Row
+    with _init_lock:
+        if path not in _initialized:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.executescript(SCHEMA)
+            # Databases made by the first version lack the pool columns.
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(authors)")}
+            if "in_pool" not in cols:
+                conn.execute("ALTER TABLE authors ADD COLUMN in_pool INTEGER NOT NULL DEFAULT 0")
+            if "added_at" not in cols:
+                conn.execute("ALTER TABLE authors ADD COLUMN added_at REAL")
+            conn.commit()
+            _initialized.add(path)
     try:
         yield conn
         conn.commit()
@@ -51,12 +95,15 @@ def connect():
         conn.close()
 
 
-def save_author(profile: dict) -> None:
+# ---------- authors and papers ----------
+
+def save_author(profile: dict, add_to_pool: bool = False) -> None:
     with connect() as c:
         c.execute(
-            "INSERT INTO authors (id, profile_json) VALUES (?, ?) "
-            "ON CONFLICT(id) DO UPDATE SET profile_json = excluded.profile_json",
-            (profile["id"], json.dumps(profile)),
+            "INSERT INTO authors (id, profile_json, in_pool, added_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET profile_json = excluded.profile_json"
+            + (", in_pool = 1, added_at = COALESCE(authors.added_at, excluded.added_at)" if add_to_pool else ""),
+            (profile["id"], json.dumps(profile), 1 if add_to_pool else 0, time.time() if add_to_pool else None),
         )
 
 
@@ -64,6 +111,26 @@ def get_author(author_id: str) -> tuple[dict | None, float | None]:
     with connect() as c:
         row = c.execute("SELECT profile_json, works_fetched_at FROM authors WHERE id = ?", (author_id,)).fetchone()
     return (json.loads(row[0]), row[1]) if row else (None, None)
+
+
+def set_in_pool(author_id: str, in_pool: bool) -> None:
+    with connect() as c:
+        c.execute("UPDATE authors SET in_pool = ? WHERE id = ?", (1 if in_pool else 0, author_id))
+
+
+def list_pool() -> list[dict]:
+    with connect() as c:
+        rows = c.execute(
+            "SELECT a.profile_json, a.works_fetched_at, a.added_at, "
+            "(SELECT COUNT(*) FROM works w WHERE w.author_id = a.id) AS n "
+            "FROM authors a WHERE a.in_pool = 1 ORDER BY a.added_at"
+        ).fetchall()
+    return [{**json.loads(r[0]), "works_fetched_at": r[1], "added_at": r[2], "cached_papers": r[3]} for r in rows]
+
+
+def pool_ids() -> list[str]:
+    with connect() as c:
+        return [r[0] for r in c.execute("SELECT id FROM authors WHERE in_pool = 1 ORDER BY added_at")]
 
 
 def replace_works(author_id: str, works: list[dict]) -> None:
@@ -84,13 +151,13 @@ def get_works(author_id: str) -> list[dict]:
     return works
 
 
-def get_embeddings(work_ids: list[str], model: str) -> dict[str, list[float]]:
+def get_embeddings(keys: list[str], model: str) -> dict[str, list[float]]:
     out: dict[str, list[float]] = {}
     with connect() as c:
-        for i in range(0, len(work_ids), 500):
-            chunk = work_ids[i : i + 500]
+        for i in range(0, len(keys), 500):
+            chunk = keys[i : i + 500]
             q = f"SELECT work_id, vector_json FROM embeddings WHERE model = ? AND work_id IN ({','.join('?' * len(chunk))})"
-            out.update({wid: json.loads(v) for wid, v in c.execute(q, [model, *chunk])})
+            out.update({k: json.loads(v) for k, v in c.execute(q, [model, *chunk])})
     return out
 
 
@@ -98,36 +165,129 @@ def save_embeddings(vectors: dict[str, list[float]], model: str) -> None:
     with connect() as c:
         c.executemany(
             "INSERT OR REPLACE INTO embeddings (work_id, model, vector_json) VALUES (?, ?, ?)",
-            [(wid, model, json.dumps(v)) for wid, v in vectors.items()],
+            [(k, model, json.dumps(v)) for k, v in vectors.items()],
         )
 
 
-def save_assessment(author_id: str, field_description: str, result: dict) -> int:
+# ---------- disciplines ----------
+
+def _discipline(row) -> dict:
+    d = dict(row)
+    d["decomposition"] = json.loads(d.pop("decomposition_json")) if d.get("decomposition_json") else None
+    return d
+
+
+def create_discipline(title: str, description: str) -> dict:
+    now = time.time()
     with connect() as c:
         cur = c.execute(
-            "INSERT INTO assessments (author_id, field_description, result_json, created_at) VALUES (?, ?, ?, ?)",
-            (author_id, field_description, json.dumps(result), time.time()),
+            "INSERT INTO disciplines (title, description, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (title, description, now, now),
         )
-        return cur.lastrowid
+        did = cur.lastrowid
+    return get_discipline(did)
 
 
-def list_assessments(limit: int = 20) -> list[dict]:
+def update_discipline(did: int, title: str, description: str) -> dict | None:
+    with connect() as c:
+        c.execute(
+            "UPDATE disciplines SET title = ?, description = ?, updated_at = ? WHERE id = ?",
+            (title, description, time.time(), did),
+        )
+    return get_discipline(did)
+
+
+def delete_discipline(did: int) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM results WHERE discipline_id = ?", (did,))
+        c.execute("DELETE FROM runs WHERE discipline_id = ?", (did,))
+        c.execute("DELETE FROM disciplines WHERE id = ?", (did,))
+
+
+def get_discipline(did: int) -> dict | None:
+    with connect() as c:
+        row = c.execute("SELECT * FROM disciplines WHERE id = ?", (did,)).fetchone()
+    return _discipline(row) if row else None
+
+
+def list_disciplines() -> list[dict]:
+    with connect() as c:
+        rows = c.execute("SELECT * FROM disciplines ORDER BY updated_at DESC").fetchall()
+    return [_discipline(r) for r in rows]
+
+
+def save_decomposition(did: int, key: str, decomposition: dict) -> None:
+    with connect() as c:
+        c.execute(
+            "UPDATE disciplines SET decomposition_json = ?, decomposition_key = ? WHERE id = ?",
+            (json.dumps(decomposition), key, did),
+        )
+
+
+# ---------- runs and results ----------
+
+def create_run(did: int, author_ids: list[str]) -> int:
+    with connect() as c:
+        return c.execute(
+            "INSERT INTO runs (discipline_id, author_ids_json, status, created_at) VALUES (?, ?, 'queued', ?)",
+            (did, json.dumps(author_ids), time.time()),
+        ).lastrowid
+
+
+def update_run(run_id: int, **fields) -> None:
+    sets = ", ".join(f"{k} = ?" for k in fields)
+    with connect() as c:
+        c.execute(f"UPDATE runs SET {sets} WHERE id = ?", (*fields.values(), run_id))
+
+
+def get_run(run_id: int) -> dict | None:
+    with connect() as c:
+        row = c.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+        if not row:
+            return None
+        res = c.execute(
+            "SELECT author_id, status, overall_percent, result_json, error FROM results WHERE run_id = ?", (run_id,)
+        ).fetchall()
+    run = dict(row)
+    run["author_ids"] = json.loads(run.pop("author_ids_json"))
+    run["results"] = [
+        {"author_id": r[0], "status": r[1], "overall_percent": r[2],
+         "result": json.loads(r[3]) if r[3] else None, "error": r[4]}
+        for r in res
+    ]
+    return run
+
+
+def list_runs(did: int, limit: int = 10) -> list[dict]:
     with connect() as c:
         rows = c.execute(
-            "SELECT id, author_id, field_description, result_json, created_at FROM assessments ORDER BY id DESC LIMIT ?",
-            (limit,),
+            "SELECT r.id, r.status, r.created_at, r.finished_at, r.author_ids_json, r.discipline_key, "
+            "(SELECT COUNT(*) FROM results x WHERE x.run_id = r.id) AS done "
+            "FROM runs r WHERE r.discipline_id = ? ORDER BY r.id DESC LIMIT ?",
+            (did, limit),
         ).fetchall()
-    out = []
-    for id_, aid, field, res, ts in rows:
-        r = json.loads(res)
-        out.append({
-            "id": id_, "author_id": aid, "author_name": r.get("author", {}).get("name"),
-            "field_description": field[:200], "overall_percent": r.get("overall_percent"), "created_at": ts,
-        })
-    return out
+    return [{"id": r[0], "status": r[1], "created_at": r[2], "finished_at": r[3],
+             "total": len(json.loads(r[4])), "discipline_key": r[5], "done": r[6]} for r in rows]
 
 
-def get_assessment(assessment_id: int) -> dict | None:
+def find_result(discipline_key: str, author_id: str, not_before: float) -> dict | None:
+    """A previous successful assessment for this discipline version and researcher,
+    made after the researcher's papers were last fetched."""
     with connect() as c:
-        row = c.execute("SELECT result_json FROM assessments WHERE id = ?", (assessment_id,)).fetchone()
+        row = c.execute(
+            "SELECT result_json FROM results WHERE discipline_key = ? AND author_id = ? AND status = 'done' "
+            "AND created_at >= ? ORDER BY id DESC LIMIT 1",
+            (discipline_key, author_id, not_before),
+        ).fetchone()
     return json.loads(row[0]) if row else None
+
+
+def save_result(run_id: int | None, did: int, key: str, author_id: str, result: dict | None, error: str | None) -> None:
+    with connect() as c:
+        c.execute(
+            "INSERT INTO results (run_id, discipline_id, discipline_key, author_id, status, overall_percent, "
+            "result_json, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (run_id, did, key, author_id, "error" if error else "done",
+             result.get("overall_percent") if result else None,
+             json.dumps(result) if result else None, error, time.time()),
+        )
