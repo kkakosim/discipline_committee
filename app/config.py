@@ -1,0 +1,35 @@
+"""Settings, read from the environment (and a local .env file if present)."""
+import os
+from dataclasses import dataclass
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+def _float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, default))
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True)
+class Settings:
+    claude_model: str = os.getenv("CLAUDE_MODEL", "claude-opus-5-5")
+    openalex_api_key: str = os.getenv("OPENALEX_API_KEY", "")
+    db_path: str = os.getenv("DB_PATH", "data/cache.sqlite3")
+    cache_max_age_days: float = _float("CACHE_MAX_AGE_DAYS", 30)
+    max_works_per_author: int = int(_float("MAX_WORKS_PER_AUTHOR", 1000))
+    embedding_model: str = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+    ai_weight: float = min(1.0, max(0.0, _float("AI_WEIGHT", 0.6)))
+
+    @property
+    def llm_available(self) -> bool:
+        # The SDK also accepts other credential sources (e.g. `ant auth login`),
+        # so an unset key is not proof there are no credentials; we only use
+        # this to show a hint in the UI.
+        return bool(os.getenv("ANTHROPIC_API_KEY") or os.getenv("ANTHROPIC_AUTH_TOKEN"))
+
+
+settings = Settings()

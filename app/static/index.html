@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Researcher-to-field matcher</title>
+<style>
+  :root { --fg:#1d2330; --muted:#5d6675; --line:#dde1e7; --accent:#2457c5; --bg:#f6f7f9; --ok:#1f8a4c; --mid:#c78a10; --low:#b8402f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width:960px; margin:0 auto; padding:24px 16px 64px; }
+  h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:17px; margin:0 0 12px; }
+  .sub { color:var(--muted); margin:0 0 24px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:16px; }
+  input[type=text], textarea { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:7px; font:inherit; }
+  textarea { min-height:130px; resize:vertical; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:7px; padding:9px 16px; font:inherit; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:8px; } .row input { flex:1; }
+  .cands { display:grid; gap:8px; margin-top:12px; }
+  .cand { border:1px solid var(--line); border-radius:8px; padding:10px 12px; cursor:pointer; }
+  .cand:hover { border-color:var(--accent); } .cand.sel { border-color:var(--accent); background:#eef3fd; }
+  .cand b { font-size:15px; } .meta { color:var(--muted); font-size:13px; }
+  .err { color:var(--low); margin-top:8px; } .hint { color:var(--muted); font-size:13px; margin-top:6px; }
+  .big { font-size:44px; font-weight:700; line-height:1; }
+  .sa { border-top:1px solid var(--line); padding:14px 0; } .sa:first-of-type { border-top:0; }
+  .sa-h { display:flex; justify-content:space-between; gap:12px; align-items:baseline; }
+  .bar { height:8px; background:#e9ecf1; border-radius:4px; overflow:hidden; margin:6px 0; }
+  .bar > div { height:100%; }
+  .nums { font-size:13px; color:var(--muted); }
+  .ev { font-size:13px; margin:6px 0 0 18px; padding:0; }
+  .hist td { padding:4px 8px 4px 0; font-size:14px; } .hist a { color:var(--accent); cursor:pointer; }
+  label.chk { font-size:14px; color:var(--muted); display:inline-flex; gap:6px; align-items:center; margin-right:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Researcher-to-field matcher</h1>
+  <p class="sub">Estimate how well a researcher's publications match a scientific field. Papers come from OpenAlex; the field is broken into subareas and scored by Claude plus text similarity.</p>
+
+  <section>
+    <h2>1. Find the researcher</h2>
+    <div class="row">
+      <input id="q" type="text" placeholder="Name, ORCID iD (0000-0002-...) or OpenAlex ID (A123...)">
+      <button id="searchBtn">Search</button>
+    </div>
+    <div class="hint">Names can match several people. Pick the right one by institution, topics and ORCID.</div>
+    <div id="searchErr" class="err"></div>
+    <div id="cands" class="cands"></div>
+  </section>
+
+  <section>
+    <h2>2. Describe the field</h2>
+    <textarea id="field" placeholder="Paste the field or position description, e.g. the scope of the committee's discipline."></textarea>
+    <div style="margin-top:10px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap">
+      <label class="chk"><input type="checkbox" id="refresh"> Re-fetch papers even if cached</label>
+      <button id="assessBtn" disabled>Assess match</button>
+    </div>
+    <div id="assessErr" class="err"></div>
+    <div id="status" class="hint"></div>
+  </section>
+
+  <section id="result" hidden></section>
+
+  <section>
+    <h2>Recent assessments</h2>
+    <table class="hist" id="hist"></table>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let selected = null;
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail ? (typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail)) : r.statusText);
+  return body;
+}
+
+function updateAssessBtn() { $("assessBtn").disabled = !(selected && $("field").value.trim().length >= 20); }
+
+async function search() {
+  $("searchErr").textContent = ""; $("cands").innerHTML = ""; selected = null; updateAssessBtn();
+  const q = $("q").value.trim(); if (!q) return;
+  $("searchBtn").disabled = true;
+  try {
+    const { results } = await api("/api/authors/search?q=" + encodeURIComponent(q));
+    if (!results.length) { $("searchErr").textContent = "No matching researchers found."; return; }
+    for (const a of results) {
+      const d = document.createElement("div"); d.className = "cand";
+      d.innerHTML = `<b>${esc(a.name)}</b> <span class="meta">${a.orcid ? "ORCID " + esc(a.orcid) + " · " : ""}${esc(a.id)}</span>
+        <div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")} · ${a.works_count} works · ${a.cited_by_count} citations</div>
+        <div class="meta">${esc(a.top_topics.join(", "))}</div>`;
+      d.onclick = () => { document.querySelectorAll(".cand").forEach(x => x.classList.remove("sel")); d.classList.add("sel"); selected = a; updateAssessBtn(); };
+      $("cands").appendChild(d);
+    }
+    if (results.length === 1) $("cands").firstChild.click();
+  } catch (e) { $("searchErr").textContent = e.message; }
+  finally { $("searchBtn").disabled = false; }
+}
+
+const color = (v) => v >= 70 ? "var(--ok)" : v >= 40 ? "var(--mid)" : "var(--low)";
+
+function render(r) {
+  const el = $("result"); el.hidden = false;
+  const fetched = r.cache?.fetched_at ? new Date(r.cache.fetched_at * 1000).toLocaleString() : "?";
+  el.innerHTML = `
+    <h2>${esc(r.author.name)} → ${esc(r.field_name)}</h2>
+    <div style="display:flex; gap:20px; align-items:center; margin-bottom:12px">
+      <div class="big" style="color:${color(r.overall_percent)}">${r.overall_percent}%</div>
+      <div>${esc(r.overall_justification)}</div>
+    </div>
+    <div class="nums">Based on ${r.method.papers_considered} papers (${esc(r.cache.source)}, fetched ${esc(fetched)}).
+      Each subarea score = ${Math.round(r.method.ai_weight*100)}% Claude judgment + ${Math.round((1-r.method.ai_weight)*100)}% text similarity (${esc(r.method.similarity_backend)}); overall = weighted by subarea importance.</div>
+    ${r.subareas.map(s => `
+      <div class="sa">
+        <div class="sa-h"><b>${esc(s.name)}</b><span><b>${s.combined_score}%</b> <span class="nums">weight ${Math.round(s.weight*100)}%</span></span></div>
+        <div class="bar"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div>
+        <div class="nums">Claude ${s.ai_score} · similarity ${s.similarity_score} — ${esc(s.description)}</div>
+        <div style="margin-top:6px">${esc(s.justification)}</div>
+        ${s.evidence.length ? `<ul class="ev">${s.evidence.map(e => `<li>${e.doi ? `<a href="${esc(e.doi)}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)} (${esc(e.year)})</li>`).join("")}</ul>` : ""}
+      </div>`).join("")}`;
+  el.scrollIntoView({ behavior: "smooth" });
+}
+
+async function assess() {
+  $("assessErr").textContent = ""; $("assessBtn").disabled = true;
+  $("status").textContent = "Collecting papers and asking Claude… this can take a minute for prolific authors.";
+  try {
+    const r = await api("/api/assess", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ author_id: selected.id, field_description: $("field").value.trim(), force_refresh: $("refresh").checked }) });
+    render(r); loadHistory();
+  } catch (e) { $("assessErr").textContent = e.message; }
+  finally { $("status").textContent = ""; updateAssessBtn(); }
+}
+
+async function loadHistory() {
+  try {
+    const { results } = await api("/api/assessments");
+    $("hist").innerHTML = results.length ? results.map(h => `<tr><td><a data-id="${h.id}">${esc(h.author_name)}</a></td><td><b>${h.overall_percent}%</b></td><td class="nums">${esc(h.field_description.slice(0, 90))}</td><td class="nums">${new Date(h.created_at*1000).toLocaleDateString()}</td></tr>`).join("") : `<tr><td class="nums">None yet.</td></tr>`;
+    $("hist").querySelectorAll("a[data-id]").forEach(a => a.onclick = async () => render(await api("/api/assessments/" + a.dataset.id)));
+  } catch {}
+}
+
+$("searchBtn").onclick = search;
+$("q").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
+$("field").addEventListener("input", updateAssessBtn);
+$("assessBtn").onclick = assess;
+api("/api/status").then(s => { if (!s.claude_key_configured) $("status").textContent = "Note: no ANTHROPIC_API_KEY is set on the server, so assessments will fail until it is configured."; }).catch(() => {});
+loadHistory();
+</script>
+</body>
+</html>
