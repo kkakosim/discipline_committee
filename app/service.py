@@ -212,7 +212,7 @@ def select_for_review(d: dict, results: dict[str, dict]) -> dict[str, list[str]]
     weights = discipline_weights(d)
     formal = {aid: formal_match(d, db.get_apella_field(aid), compute=False) for aid in results}
     agg = discipline_subagg(d)
-    combined = {aid: combined_scores(formal[aid], subarea_criterion(r, agg), article_shares(r)["criterion"],
+    combined = {aid: combined_scores(formal[aid], subarea_criterion(r, agg), article_shares(r, agg)["criterion"],
                                      weights)["combined"] or 0 for aid, r in results.items()}
     top = set(sorted(combined, key=lambda a: -combined[a])[: max(0, settings.review_top_n)])
     picked: dict[str, list[str]] = {}
@@ -380,14 +380,16 @@ def discipline_weights(d: dict) -> dict:
 
 
 def default_subagg() -> dict:
-    return {"peak_k": max(1, settings.subarea_peak_k), "peak_share": settings.subarea_peak_share}
+    return {"peak_k": max(1, settings.subarea_peak_k), "peak_share": settings.subarea_peak_share,
+            "adjacent_weight": settings.article_adjacent_weight}
 
 
 def discipline_subagg(d: dict) -> dict:
     """How the subarea scores become the subarea criterion, for this discipline (or the .env default)."""
     a = d.get("subagg") or {}
     return {"peak_k": max(1, int(a.get("peak_k", settings.subarea_peak_k))),
-            "peak_share": min(1.0, max(0.0, float(a.get("peak_share", settings.subarea_peak_share))))}
+            "peak_share": min(1.0, max(0.0, float(a.get("peak_share", settings.subarea_peak_share)))),
+            "adjacent_weight": min(1.0, max(0.0, float(a.get("adjacent_weight", settings.article_adjacent_weight))))}
 
 
 def subarea_criterion(result: dict, agg: dict | None = None) -> float | None:
@@ -405,16 +407,17 @@ def subarea_criterion(result: dict, agg: dict | None = None) -> float | None:
     return round(max(blend, result["overall_percent"]), 1)
 
 
-def article_shares(result: dict) -> dict:
-    """Share of the researcher's papers that are core, core + adjacent, and the one the criterion uses."""
+def article_shares(result: dict, agg: dict | None = None) -> dict:
+    """Paper counts and the article-share criterion: (core + adjacent_weight × adjacent) / all papers."""
     li = result.get("legal_inputs") or {}
     n = (result.get("method") or {}).get("papers_considered") or 0
-    core = li.get("core_publications")
-    core_pct = round(100 * core / n) if n and core is not None else None
-    broad_pct = round(100 * (core + (li.get("adjacent_publications") or 0)) / n) if n and core is not None else li.get("in_field_percent")
-    use = core_pct if settings.article_share_basis == "core" else broad_pct
-    return {"core": core_pct, "broad": broad_pct, "criterion": use if use is not None else li.get("in_field_percent"),
-            "basis": settings.article_share_basis}
+    core, adj = li.get("core_publications"), li.get("adjacent_publications") or 0
+    a = (agg or default_subagg())["adjacent_weight"]
+    if not n or core is None:  # results from before the counts were kept
+        return {"criterion": li.get("in_field_percent"), "core_n": None, "adjacent_n": None, "papers_n": n or None,
+                "core": None, "broad": li.get("in_field_percent")}
+    return {"criterion": round(100 * (core + a * adj) / n, 1), "core_n": core, "adjacent_n": adj, "papers_n": n,
+            "core": round(100 * core / n), "broad": round(100 * (core + adj) / n)}
 
 
 def combined_scores(formal: dict | None, subareas: float | None, articles: float | None, weights: dict | None = None) -> dict:
@@ -761,11 +764,11 @@ def run_report(run_id: int) -> dict:
         if r["status"] == "done" and disc:
             res = r["result"]
             fm = r["legal"]["formal"] if r["legal"] else formal_match(disc, db.get_apella_field(r["author_id"]), compute=False)
-            shares = article_shares(res)
+            shares = article_shares(res, agg)
             r["scores"] = combined_scores(fm, subarea_criterion(res, agg), shares["criterion"], weights)
             r["scores"]["subareas_mean"] = res["overall_percent"]
-            r["scores"]["articles_core"], r["scores"]["articles_broad"] = shares["core"], shares["broad"]
-            r["scores"]["articles_basis"] = shares["basis"]
+            r["scores"].update(articles_core=shares["core"], articles_broad=shares["broad"], core_n=shares["core_n"],
+                               adjacent_n=shares["adjacent_n"], papers_n=shares["papers_n"])
     ranking.sort(key=lambda r: (r.get("scores") is None, -((r.get("scores") or {}).get("combined") or 0)))
     pending = [{"author_id": a, "name": names[a]} for a in run["author_ids"] if a not in done]
 
@@ -921,7 +924,7 @@ def export_run_xlsx(run_id: int) -> tuple[bytes, str]:
     ws.title = "Ranking"
     ws.append([f"{d['title']}: ranking of {dt.datetime.fromtimestamp(rep['created_at']).strftime('%Y-%m-%d %H:%M')}"])
     ws.append([f"Combined = {round(100 * w['formal'])}% formal title + {round(100 * w['subareas'])}% subarea analysis + "
-               f"{round(100 * w['articles'])}% article share ({'core papers only' if settings.article_share_basis == 'core' else 'core + adjacent papers'}; missing criteria left out). Subarea analysis = "
+               f"{round(100 * w['articles'])}% article share (core papers + {agg['adjacent_weight']:g} × adjacent papers; missing criteria left out). Subarea analysis = "
                f"{round(100 * agg['peak_share'])}% mean of the best {agg['peak_k']} subareas + "
                f"{100 - round(100 * agg['peak_share'])}% weighted mean of all"])
     ws.append([])

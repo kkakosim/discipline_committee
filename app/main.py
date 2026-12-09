@@ -158,13 +158,14 @@ class WeightsIn(BaseModel):
 class SubaggIn(BaseModel):
     peak_k: int = Field(ge=1, le=10)
     peak_share: float = Field(ge=0, le=1)
+    adjacent_weight: float | None = Field(default=None, ge=0, le=1)  # article share: weight of adjacent papers
 
 
 @app.put("/api/disciplines/{did}/subarea_aggregation")
 def set_subagg(did: int, body: SubaggIn | None = None):
     """How subarea scores combine into the subarea criterion (peaks vs mean); no body resets to .env."""
     _guard(service.get_discipline, did)
-    db.set_subagg(did, body.model_dump() if body else None)
+    db.set_subagg(did, body.model_dump(exclude_none=True) if body else None)
     return _guard(service.get_discipline, did)["subagg_effective"]
 
 

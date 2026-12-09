@@ -695,7 +695,7 @@ def test_subarea_peaks(env):
     run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
     sc = run["ranking"][0]["scores"]
     assert sc["subareas"] > sc["subareas_mean"]          # peaks count more than the plain mean
-    assert c.put(f"/api/disciplines/{d['id']}/subarea_aggregation", json={"peak_k": 1, "peak_share": 0}).json() == {"peak_k": 1, "peak_share": 0.0}
+    assert c.put(f"/api/disciplines/{d['id']}/subarea_aggregation", json={"peak_k": 1, "peak_share": 0}).json()["peak_share"] == 0.0
     judges = calls_by_kind["judge"]
     sc2 = c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["scores"]
     assert sc2["subareas"] == sc2["subareas_mean"] and calls_by_kind["judge"] == judges   # no new AI call
@@ -713,5 +713,9 @@ def test_article_share_core_and_broad(env):
     # Fake classifier: W1 core, W2 adjacent -> core 50%, core + adjacent 100%; the criterion uses core,
     # the legal test keeps the broad basis.
     assert row["scores"]["articles_core"] == 50 and row["scores"]["articles_broad"] == 100
-    assert row["scores"]["articles"] == 50 and row["scores"]["articles_basis"] == "core"
+    assert row["scores"]["articles"] == 50 and (row["scores"]["core_n"], row["scores"]["adjacent_n"], row["scores"]["papers_n"]) == (1, 1, 2)
     assert row["legal"]["in_field_publications"] == 2
+    # Adjacent papers at half weight, per discipline, without new AI calls.
+    judges = calls_by_kind["judge"]
+    assert c.put(f"/api/disciplines/{d['id']}/subarea_aggregation", json={"peak_k": 2, "peak_share": 0.7, "adjacent_weight": 0.5}).json()["adjacent_weight"] == 0.5
+    assert c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["scores"]["articles"] == 75.0 and calls_by_kind["judge"] == judges

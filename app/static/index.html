@@ -309,6 +309,9 @@ async function showDiscipline(id, runId) {
           <div style="margin-top:10px"><b>Subarea analysis</b> <span class="meta">— so that a few very strong subareas count more than a plain average:</span>
             <div class="row wtyped"><label class="meta"><input type="number" min="0" max="100" step="5" id="aggShare" style="width:58px"> % from the mean of the best</label>
               <label class="meta"><input type="number" min="1" max="10" step="1" id="aggK" style="width:48px"> subareas,</label><span class="meta" id="aggRest"></span>
+              </div></div>
+          <div style="margin-top:8px"><b>Article share</b> <span class="meta">— core papers count fully; adjacent papers (related topics, shared methods, same branch) count with this weight:</span>
+            <div class="row wtyped"><label class="meta">adjacent ×<input type="number" min="0" max="1" step="0.1" id="aggAdj" style="width:58px"></label><span class="meta">(0 = core only, 1 = core + adjacent; the legal 50% test is not affected)</span>
               <button class="btn sec small" id="aggReset">Default</button><span class="meta" id="aggSaved"></span></div></div></div>
       </div>
       ${listControls("rank", "By score", true, true, true)}
@@ -663,25 +666,36 @@ function subCriterion(res, agg) {
   const top = vals.slice(0, Math.min(agg.peak_k, Math.max(1, vals.length - 1))), tm = top.reduce((a, v) => a + v, 0) / top.length;
   return Math.round(10 * Math.max(res.overall_percent, agg.peak_share * tm + (1 - agg.peak_share) * res.overall_percent)) / 10;
 }
+function articleCriterion(sc, agg) {
+  if (sc.core_n == null || !sc.papers_n) return sc.articles;
+  return Math.round(1000 * (sc.core_n + (agg.adjacent_weight || 0) * sc.adjacent_n) / sc.papers_n) / 10;
+}
 function rescoreAll() {
-  for (const x of state.run?.ranking || []) if (x.scores) { x.scores.subareas = subCriterion(x.result, state.subagg); x.scores.combined = combine(x.scores, state.weights); }
+  for (const x of state.run?.ranking || []) if (x.scores) {
+    x.scores.subareas = subCriterion(x.result, state.subagg); x.scores.articles = articleCriterion(x.scores, state.subagg);
+    x.scores.combined = combine(x.scores, state.weights);
+  }
 }
 function drawSubagg() {
   if (!$("aggK")) return;
   const a = state.subagg;
   if (document.activeElement !== $("aggShare")) $("aggShare").value = Math.round(100 * a.peak_share);
   if (document.activeElement !== $("aggK")) $("aggK").value = a.peak_k;
+  if (document.activeElement !== $("aggAdj")) $("aggAdj").value = a.adjacent_weight ?? 0;
   $("aggRest").textContent = `${100 - Math.round(100 * a.peak_share)}% from the weighted mean of all subareas`;
-  $("aggReset").disabled = a.peak_k === state.subaggDefault.peak_k && Math.abs(a.peak_share - state.subaggDefault.peak_share) < 0.005;
+  $("aggReset").disabled = a.peak_k === state.subaggDefault.peak_k && Math.abs(a.peak_share - state.subaggDefault.peak_share) < 0.005
+    && Math.abs((a.adjacent_weight || 0) - (state.subaggDefault.adjacent_weight || 0)) < 0.005;
   const save = async (body) => {
-    state.subagg = body ? { peak_k: body.peak_k, peak_share: body.peak_share } : { ...state.subaggDefault };
+    state.subagg = body ? { ...body } : { ...state.subaggDefault };
     rescoreAll(); drawSubagg(); renderListing();
     if (!state.canEdit) { $("aggSaved").textContent = "Not saved: sign in to store it"; return; }
     try { await api(`/api/disciplines/${state.disc.id}/subarea_aggregation`, { method: "PUT", ...(body ? { json: body } : {}) }); $("aggSaved").textContent = "Saved"; }
     catch (e) { $("aggSaved").textContent = e.message; }
   };
-  const read = () => ({ peak_k: Math.max(1, Math.min(10, Math.round(+$("aggK").value || 1))), peak_share: Math.max(0, Math.min(100, +$("aggShare").value || 0)) / 100 });
+  const read = () => ({ peak_k: Math.max(1, Math.min(10, Math.round(+$("aggK").value || 1))), peak_share: Math.max(0, Math.min(100, +$("aggShare").value || 0)) / 100,
+    adjacent_weight: Math.round(100 * Math.max(0, Math.min(1, +$("aggAdj").value || 0))) / 100 });
   $("aggShare").onchange = () => save(read());
+  $("aggAdj").onchange = () => save(read());
   $("aggK").onchange = () => save(read());
   $("aggReset").onclick = () => save(null);
 }
@@ -717,7 +731,7 @@ function scoreCell(sc, fallback) {
   return `<span class="pct" style="color:${color(c)}" title="Combined score">${c}%</span>
     <div class="bar" title="${esc(tip)}" style="display:flex">${keys.map(k => `<div style="width:${part[k]}%; background:${CRIT_COLOR[k]}"></div>`).join("")}</div>
     <div class="meta" style="white-space:nowrap" title="${esc(tip)}">${["formal", "subareas", "articles"].map(k => `<span style="color:${CRIT_COLOR[k]}">■</span> ${LBL[k]} ${v(sc[k])}${part[k] != null ? ` → ${Math.round(part[k])}` : ""}`).join(" · ")}</div>
-    ${sc.articles_core != null ? `<div class="meta" style="white-space:nowrap" title="Share of all papers classified as core (the subject itself) and as core + adjacent (related topics, methods, same branch). The article criterion uses ${sc.articles_basis === "core" ? "core only" : "core + adjacent"}; the legal 50% test uses your legal basis.">papers: core ${sc.articles_core}% · core + adjacent ${sc.articles_broad}%</div>` : ""}
+    ${sc.articles_core != null ? `<div class="meta" style="white-space:nowrap" title="Papers classified as core (the subject itself) and adjacent (related topics, methods, same branch), of all papers. The article criterion counts core + the adjacent weight × adjacent; the legal 50% test uses your legal basis.">papers: ${sc.core_n} core + ${sc.adjacent_n} adjacent of ${sc.papers_n} (${sc.articles_core}% · ${sc.articles_broad}%)</div>` : ""}
     ${sc.formal_missing ? `<div class="meta" title="No APELLA subject entered: the combined score uses the other two criteria">no APELLA subject</div>` : ""}`;
 }
 
@@ -741,7 +755,7 @@ function rankRow(x, i, canBase, cut) {
       <td><div class="minibars">${top.map(s => `<div><div class="lbl"><span>${esc(s.name)}</span><span>${s.combined_score}</span></div><div class="bar" style="margin:0"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div></div>`).join("")}</div></td>
     </tr>${rel}
     <tr class="detail" data-id="${esc(x.author_id)}" ${state.open.has(x.author_id) ? "" : "hidden"}><td></td><td colspan="3">
-      ${x.scores ? `<div class="legal"><b>Scores:</b> combined ${x.scores.combined}% = formal title ${x.scores.formal ?? "–"}${x.scores.formal_reason ? ` <span class="meta">(${esc(x.scores.formal_reason)})</span>` : ""} · subarea analysis ${x.scores.subareas}${subFormula(res)} · article share ${x.scores.articles ?? "–"}${x.scores.articles_core != null ? ` <span class="meta">(${x.scores.articles_basis === "core" ? "core papers only" : "core + adjacent papers"}; core ${x.scores.articles_core}%, core + adjacent ${x.scores.articles_broad}%)</span>` : ""}</div>` : ""}
+      ${x.scores ? `<div class="legal"><b>Scores:</b> combined ${x.scores.combined}% = formal title ${x.scores.formal ?? "–"}${x.scores.formal_reason ? ` <span class="meta">(${esc(x.scores.formal_reason)})</span>` : ""} · subarea analysis ${x.scores.subareas}${subFormula(res)} · article share ${x.scores.articles ?? "–"}${x.scores.core_n != null ? ` <span class="meta">(= (${x.scores.core_n} core + ${state.subagg.adjacent_weight || 0} × ${x.scores.adjacent_n} adjacent) / ${x.scores.papers_n} papers; core only ${x.scores.articles_core}%, core + adjacent ${x.scores.articles_broad}%)</span>` : ""}</div>` : ""}
       <p style="margin:0 0 6px">${esc(res.overall_justification)}</p>
       ${res.review ? `<div class="meta" style="margin-bottom:6px"><b>Second check</b> (${esc((res.review.reasons || []).join("; "))}): ${esc(res.review.note)} First-pass subarea score ${res.review.first_pass.overall_percent}%, now ${res.overall_percent}%.</div>` : ""}
       ${res.review_error ? `<div class="meta" style="margin-bottom:6px">Second check failed (${esc(res.review_error)}); the first-pass scoring stands.</div>` : ""}

@@ -119,7 +119,7 @@ All are read once at import time from the environment or `.env`.
 | `CLAUDE_MODEL` | `claude-opus-5-5` | Strong tier: decomposition, the review of selected scorings, Greek texts. |
 | `CLAUDE_MODEL_MID` | `claude-sonnet-5-5` | Mid tier: first-pass scoring (judge), formal-title match, baseline justifications. |
 | `CLAUDE_MODEL_FAST` | `claude-haiku-5-5` | Cheap tier: Latin spellings of Greek names, paper-in-field classification, screening profiles. |
-| `ARTICLE_SHARE_BASIS` | `core` (Kosta, 2026-12-09) | Papers counted for the article-share ranking criterion: `core` or `broad`. Independent of `LEGAL_SHARE_BASIS`. Rows always show both the core and the core + adjacent share. |
+| `ARTICLE_ADJACENT_WEIGHT` | `0` (core only, Kosta 2026-12-09) | Default weight of adjacent papers in the article-share criterion: (core + w × adjacent) / all papers. Set per discipline in the UI. Independent of `LEGAL_SHARE_BASIS`. |
 | `SUBAREA_PEAK_K`, `SUBAREA_PEAK_SHARE` | `2`, `0.7` | Default subarea aggregation (§7.14): share × mean of the best K subareas + (1 − share) × weighted mean, never below the weighted mean; K is capped at all-but-one subarea. Per discipline in the UI. |
 | `REVIEW_MODE` | `selected` | Tiered scoring (§7.16): `selected` (top of the ranking, borderline scores, decisive same-field verdicts), `all`, or `off` (single tier). Opus only: `MODEL_JUDGE=claude-opus-5-5` and `REVIEW_MODE=off`. |
 | `REVIEW_TOP_N`, `REVIEW_THRESHOLD`, `REVIEW_BAND` | `5`, `50`, `10` | The review covers the top N by combined score and subarea scores within BAND points of THRESHOLD. |
@@ -499,9 +499,12 @@ it is stored for the discipline (signed-in users; viewers can explore without sa
 default** returns to the `.env` balance. The baseline (§7.6) still compares the subarea analysis
 score; its cut line shows only when sorting by subareas.
 
-**Article share.** The criterion counts core papers only (`ARTICLE_SHARE_BASIS=core`), so broad
-"adjacent" counts do not push everyone towards 100%. Rows, details and the Excel export also show the
-core and the core + adjacent shares side by side, and the list can sort by either. The legal 50%
+**Article share.** The criterion is (core + w × adjacent papers) / all papers, with the adjacent weight
+w set per discipline next to the subarea settings (default 0: core only, so broad "adjacent" counts do
+not push everyone towards 100%). Stored with the subarea settings (`adjacent_weight` in
+`PUT /api/disciplines/{id}/subarea_aggregation`), recomputed without Claude. Rows, details and the
+Excel export also show the raw counts and the core and core + adjacent shares side by side, and the
+list can sort by either. The legal 50%
 test and the Greek texts keep `LEGAL_SHARE_BASIS`. Every expert marked by hand gets a Greek
 justification whatever the scores (on **Generate texts**), phrased by the legal path.
 
