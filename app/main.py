@@ -193,6 +193,15 @@ def set_subagg(did: int, body: SubaggIn | None = None):
     return _guard(service.get_discipline, did)["subagg_effective"]
 
 
+class IdentityIn(BaseModel):
+    mode: str | None = None   # literal | translation | near; None: the .env default
+
+
+@app.put("/api/disciplines/{did}/identity_mode")
+def put_identity_mode(did: int, body: IdentityIn):
+    return {"identity_mode": _guard(service.set_identity_mode, did, body.mode)["identity_mode_effective"]}
+
+
 @app.put("/api/disciplines/{did}/weights")
 def set_weights(did: int, body: WeightsIn | None = None):
     """Balance of the combined score for this discipline (the triangle control); no body resets to .env."""

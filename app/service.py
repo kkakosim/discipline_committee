@@ -129,6 +129,7 @@ def get_discipline(did: int) -> dict:
     d["decomposition_current"] = d.get("decomposition_key") == d["key"]
     d["weights_effective"], d["weights_default"] = discipline_weights(d), default_weights()
     d["subagg_effective"], d["subagg_default"] = discipline_subagg(d), default_subagg()
+    d["identity_mode_effective"], d["identity_mode_default"] = identity_mode(d), settings.identity_mode
     return d
 
 
@@ -377,9 +378,11 @@ def formal_match(d: dict, apella: str | None, compute: bool = True) -> dict | No
     if not (apella or "").strip():
         return None
     if legal.literal_identity(apella, d["title"]):
-        return {"score": 100, "reason": "Literally identical to the discipline's subject.", "identity": True}
+        return {"score": 100, "reason": "Literally identical to the discipline's subject.", "identity": True, "same_title": True}
     key, norm = formal_text_key(d), legal.norm_subject(apella)
     hit = db.get_formal_match(d["id"], key, norm)
+    if hit and compute and hit["same_title"] is None and hit["score"] >= NEAR_IDENTITY_MIN:
+        hit["same_title"] = check_same_title(d, apella, key, norm)
     if hit or not compute:
         return {**hit, "identity": False} if hit else None
     subs = [{"name": x["name"], "description": x.get("description", "")}
@@ -387,7 +390,66 @@ def formal_match(d: dict, apella: str | None, compute: bool = True) -> dict | No
     m = llm.formal_subject_match(d["title"], d["description"], apella, subs)
     score = llm.formal_score(m)
     db.save_formal_match(d["id"], key, norm, score, f"{m.reason} [{m.relation.strip().lower()}, core coverage {m.core_coverage}]")
-    return {"score": score, "reason": m.reason, "identity": False}
+    same = check_same_title(d, apella, key, norm) if score >= NEAR_IDENTITY_MIN else False
+    if same is False and score < NEAR_IDENTITY_MIN:
+        db.set_formal_same_title(d["id"], key, norm, False)
+    return {"score": score, "reason": m.reason, "identity": False, "same_title": same}
+
+
+NEAR_IDENTITY_MIN = 85   # formal score of "the same subject in other words"
+IDENTITY_MODES = ("literal", "translation", "near")
+
+
+def check_same_title(d: dict, apella: str, key: str, norm: str) -> bool | None:
+    """Is the subject the discipline title itself, e.g. translated? Asked only for near-identical subjects."""
+    try:
+        same = llm.title_identity(d["title"], apella).same_title
+    except llm.LLMError:
+        return None
+    db.set_formal_same_title(d["id"], key, norm, same)
+    return same
+
+
+def identity_mode(d: dict) -> str:
+    m = (d.get("identity_mode") or settings.identity_mode or "literal").lower()
+    return m if m in IDENTITY_MODES else "literal"
+
+
+def identity_basis(d: dict, apella: str | None, fm: dict | None) -> str | None:
+    """Why the subject counts as identical to the title under the discipline's rule, or None."""
+    if legal.literal_identity(apella, d["title"]):
+        return "literal"
+    mode = identity_mode(d)
+    if not fm or mode == "literal":
+        return None
+    if fm.get("same_title"):
+        return "translation"
+    if mode == "near" and fm["score"] >= NEAR_IDENTITY_MIN:
+        return "near"
+    return None
+
+
+def set_identity_mode(did: int, mode: str | None) -> dict:
+    """Store the discipline's identity rule (None: the .env default) and check the near-identical subjects of the
+    pool in the background (a short question each, only for subjects scored as the same subject)."""
+    if mode is not None and mode not in IDENTITY_MODES:
+        raise NotFound(f"Unknown identity rule: {mode}")
+    get_discipline(did)
+    db.set_identity_mode(did, mode)
+    d = get_discipline(did)
+    if identity_mode(d) != "literal":
+        _executor.submit(check_pool_titles, d)
+    return d
+
+
+def check_pool_titles(d: dict) -> None:
+    for a in db.list_pool():
+        apella = a.get("apella_field")
+        if apella:
+            try:
+                formal_match(d, apella)
+            except llm.LLMError:
+                pass
 
 
 def formal_match_safe(d: dict, apella: str | None) -> dict | None:
@@ -922,7 +984,8 @@ def legal_for(result: dict, d: dict, kinds: dict[str, str] | None = None) -> dic
     kind = (kinds if kinds is not None else {aid: db.get_elector_type(d["id"], aid)}).get(aid)
     fm = formal_match(d, apella, compute=False)
     same_field = fm["score"] >= settings.formal_same_field if fm else li["same_scientific_field"]
-    out = legal.determine(kind, apella, d["title"], li["in_field_publications"], li["in_field_percent"], same_field)
+    out = legal.determine(kind, apella, d["title"], li["in_field_publications"], li["in_field_percent"], same_field,
+                          identity_basis(d, apella, fm))
     out["formal"] = fm
     out["core_publications"], out["adjacent_publications"] = li.get("core_publications"), li.get("adjacent_publications")
     out["same_field_reason"] = fm["reason"] if fm else li.get("same_field_reason")

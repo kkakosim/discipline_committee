@@ -170,7 +170,7 @@ function legalDetail(l) {
   const yes = v => v === true ? "yes" : v === false ? "no" : "not judged";
   return `<div class="legal"><b>Legal criteria:</b> ${esc(l.label)} <span class="meta">(${esc(l.label_el)})</span>${l.reason ? `<div><b>Why:</b> ${esc(l.reason)}</div>` : ""}<ul>
     <li>Elector type: ${esc(l.elector_type === "internal" ? "internal (member of the department)" : l.elector_type === "external" ? "external" : "not set")}</li>
-    <li>APELLA subject: ${l.apella_field ? "«" + esc(l.apella_field) + "»" + (l.literal_identity ? ", identical to the discipline" : ", not identical to the discipline") : "not entered"}</li>
+    <li>APELLA subject: ${l.apella_field ? "«" + esc(l.apella_field) + "»" + (l.literal_identity ? `, counts as identical to the discipline (${esc({ literal: "same wording", translation: "same title, translated", near: "near-identical wording" }[l.identity_basis] || "same wording")})` : ", does not count as identical to the discipline") : "not entered"}</li>
     <li>Papers counted in the discipline: ${l.in_field_publications} (${l.in_field_percent}% of the papers checked)${l.core_publications != null ? ` · ${l.core_publications} core, ${l.adjacent_publications} adjacent; counting ${l.share_basis === "broad" ? "core + adjacent" : "core only"}` : ""}${l.extensive_record ? "" : ` · fewer than ${l.extensive_min_papers}, so not an extensive record`}</li>
     <li>Same scientific field: ${yes(l.same_scientific_field)}${l.same_field_reason ? " · " + esc(l.same_field_reason) : ""}</li>
     ${l.stale ? `<li class="warn">The APELLA subject changed after this assessment: re-score or regenerate to update the same-field judgment.</li>` : ""}</ul></div>`;
@@ -263,6 +263,12 @@ async function showDiscipline(id, runId) {
         <div class="chips" id="chips">${subareas ? subareas.map(s => `<span class="chip" title="${esc(s.description)}">${esc(s.name)} · ${Math.round(s.weight * 100)}%</span>`).join("")
           : `<span class="meta">Not generated yet: they are created by Claude on the first ranking, or now:</span> <button class="btn sec small ed" id="analyzeBtn">Generate subareas</button>`}</div>
         <div id="subEdit" hidden></div>
+        <div class="row meta" style="margin-top:8px" title="When does a researcher's APELLA subject count as identical to this discipline's title (the first legal path)?">Same subject when the APELLA subject is
+          <select id="idMode" class="ro">
+            <option value="literal">the title, word for word</option>
+            <option value="translation">the title, word for word or translated (e.g. Greek ↔ English)</option>
+            <option value="near">the title or near-identical wording (one qualifier more or less)</option>
+          </select><span id="idMsg"></span></div>
         <div class="err" id="anErr"></div>
       </div>
     </section>
@@ -351,6 +357,13 @@ async function showDiscipline(id, runId) {
     catch (e) { $("anErr").textContent = e.message; ev.target.disabled = false; ev.target.textContent = "Generate subareas"; }
   };
   $("subEditBtn").onclick = () => editSubareas(d, subareas);
+  $("idMode").value = d.identity_mode_effective;
+  $("idMode").onchange = async () => {
+    try { await api(`/api/disciplines/${d.id}/identity_mode`, { method: "PUT", json: { mode: $("idMode").value } });
+      $("idMsg").textContent = $("idMode").value === "literal" ? " Saved." : " Saved. Near-identical subjects are being checked; reload in a minute.";
+      if (state.run) loadRun(state.run.id); }
+    catch (e) { $("idMsg").textContent = " " + e.message; }
+  };
   if ($("toPool")) $("toPool").onclick = (e) => { e.preventDefault(); showPool(); };
   document.querySelectorAll("input[name=scope]").forEach(r => r.onchange = () => $("pickWrap").hidden = !document.querySelector("input[name=scope][value=some]").checked);
   bindListControls("pick", () => $("pick"));

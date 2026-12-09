@@ -35,6 +35,8 @@ JUDGE = {"subareas": [
 
 
 calls_by_kind = {"decompose": 0, "judge": 0}
+FORMAL = [{"relation": "same_field", "core_coverage": 42}]
+TITLE_SAME = [False]
 REVIEW_SCORE = [None]  # None: the review confirms the judge's scores
 BASELINE_TEXT = ["Strong, sustained work on robot learning that meets the level the committee requires."]
 
@@ -49,8 +51,11 @@ def fake_claude(requests_seen):
             out = {"rows": [{"row_no": r["row_no"], "latin_names": ["Spyros Pandis", "Spyridon Pandis", "Spyros Pandisи"] if r["surname"] == "ΠΑΝΔΗΣ" or "Πανδής" in r.get("full_name", "") else [f"{r['first_name'].title()} {r['surname'].title()}"],
                              "institution_en": "University of Patras" if r["institution"] == "ΠΑΝΕΠΙΣΤΗΜΙΟ ΠΑΤΡΩΝ" else r["institution"],
                              "department_en": ""} for r in rows]}
+        elif content.startswith("<discipline_title>") and "<discipline_description>" not in content:
+            out = {"same_title": TITLE_SAME[0], "reason": "Checked."}
+            calls_by_kind["title"] = calls_by_kind.get("title", 0) + 1
         elif content.startswith("<discipline_title>"):
-            out = {"relation": "same_field", "core_coverage": 42, "reason": "Machine learning overlaps robot learning."}
+            out = {**FORMAL[0], "reason": "Machine learning overlaps robot learning."}
         elif "<profiles>" in content:
             profs = json.loads(content.split("<profiles>\n", 1)[1].rsplit("\n</profiles>", 1)[0])
             out = {"researchers": [{"id": p["id"], "relevance": 70, "reason": "Robotics topics."} for p in profs]}
@@ -900,3 +905,36 @@ def test_legal_reasons():
     assert "only 3 papers" in r["reason"]
     r = legal.determine("external", None, "Φαινόμενα Μεταφοράς", 30, 60, False)
     assert "not entered" in r["reason"] and r["short"] == "not met: not same field"
+
+
+def test_identity_rule_per_discipline(env):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    FORMAL[0] = {"relation": "same_subject", "core_coverage": 90}
+    try:
+        d = c.post("/api/disciplines", json={"title": "Ρομποτική μάθηση", "description": "RL for manipulation, plus perception for robots."}).json()
+        c.post("/api/pool", json={"author_id": "A1"})
+        TITLE_SAME[0] = True
+        c.put("/api/authors/A1/apella", json={"apella_field": "Robot learning"})
+        c.put(f"/api/disciplines/{d['id']}/authors/A1/elector_type", json={"elector_type": "internal"})
+        run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+        lg = run["ranking"][0]["legal"]
+        assert lg["formal"]["score"] >= 85 and lg["formal"]["same_title"] is True
+        assert lg["path"] != "identity" and lg["identity_basis"] is None   # default rule: word for word only
+        assert c.put(f"/api/disciplines/{d['id']}/identity_mode", json={"mode": "translation"}).json()["identity_mode"] == "translation"
+        lg = c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["legal"]
+        assert lg["path"] == "identity" and lg["identity_basis"] == "translation"
+        # A near-identical (not translated) subject counts only under "near".
+        TITLE_SAME[0] = False
+        c.put("/api/authors/A1/apella", json={"apella_field": "Robot learning and control"})
+        time.sleep(0.3)
+        service.formal_match(service.get_discipline(d["id"]), "Robot learning and control")
+        assert c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["legal"]["path"] != "identity"
+        c.put(f"/api/disciplines/{d['id']}/identity_mode", json={"mode": "near"})
+        lg = c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["legal"]
+        assert lg["path"] == "identity" and lg["identity_basis"] == "near"
+        assert c.put(f"/api/disciplines/{d['id']}/identity_mode", json={"mode": "bogus"}).status_code == 404
+    finally:
+        FORMAL[0] = {"relation": "same_field", "core_coverage": 42}
+        TITLE_SAME[0] = False

@@ -94,7 +94,8 @@ def generate(did: int, author_id: str) -> None:
         fm = service.formal_match_safe(d, apella)
         # Path before the writer's same-field judgment, which counts when there is no formal-subject match.
         pre = legal.determine(kind, apella, d["title"], stats["in_field_publications"], stats["in_field_percent"],
-                              fm["score"] >= service.settings.formal_same_field if fm else True)
+                              fm["score"] >= service.settings.formal_same_field if fm else True,
+                              service.identity_basis(d, apella, fm))
         path = "external_candidate" if pre["path"] == "external_field" else pre["path"]
         legal_in = {"path": path, "elector_type": kind or None, "literal_identity": pre["literal_identity"],
                     "extensive_record": pre["extensive_record"], "in_field_percent": stats["in_field_percent"],
@@ -132,7 +133,7 @@ def legal_for(e: dict, d: dict) -> dict | None:
     fm = service.formal_match(d, e.get("apella_field"), compute=False)
     same = fm["score"] >= service.settings.formal_same_field if fm else st.get("same_scientific_field")
     out = legal.determine(e.get("elector_type"), e.get("apella_field"), d["title"], st["in_field_publications"],
-                          st["in_field_percent"], same)
+                          st["in_field_percent"], same, service.identity_basis(d, e.get("apella_field"), fm))
     out["formal"] = fm
     out["core_publications"], out["adjacent_publications"] = st.get("core_publications"), st.get("adjacent_publications")
     out["stale"] = "apella_used" in st and (e.get("apella_field") or None) != st["apella_used"]

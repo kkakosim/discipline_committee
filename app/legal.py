@@ -44,11 +44,19 @@ def literal_identity(apella: str | None, discipline_title: str) -> bool:
     return bool(a) and a == norm_subject(discipline_title)
 
 
+IDENTITY_BASIS = {"literal": "the same wording", "translation": "the same title in another language",
+                  "near": "near-identical wording"}
+
+
 def determine(elector_type: str | None, apella: str | None, discipline_title: str,
               in_field_publications: int | None, in_field_percent: float | None,
-              same_scientific_field: bool | None) -> dict:
-    """The legal path, with the facts behind it. Counts come from the paper classification."""
-    identity = literal_identity(apella, discipline_title)
+              same_scientific_field: bool | None, identity_basis: str | None = None) -> dict:
+    """The legal path, with the facts behind it. Counts come from the paper classification.
+    identity_basis: why the subject counts as identical under the discipline's identity rule ("literal",
+    "translation" or "near"), or None; when not given, only literal identity counts."""
+    if identity_basis is None and literal_identity(apella, discipline_title):
+        identity_basis = "literal"
+    identity = identity_basis is not None
     extensive = in_field_publications is not None and in_field_publications >= settings.extensive_min_papers
     if identity:
         path = "identity"
@@ -61,7 +69,7 @@ def determine(elector_type: str | None, apella: str | None, discipline_title: st
     pct = round(in_field_percent or 0)
     n = in_field_publications or 0
     if path == "identity":
-        reason = "The APELLA subject is literally the discipline's title."
+        reason = f"The APELLA subject is the discipline's title ({IDENTITY_BASIS.get(identity_basis, 'the same wording')})."
         short = None
     elif path == "internal_50":
         reason = f"Internal: the APELLA subject is not identical, but {pct}% of the work is in the subject (50% needed)."
@@ -71,7 +79,7 @@ def determine(elector_type: str | None, apella: str | None, discipline_title: st
                   f"{n} papers are in the subject (at least {settings.extensive_min_papers} needed).")
         short = None
     elif path == "not_met" and elector_type == "internal":
-        reason = (f"Internal: the APELLA subject {'is not entered' if not apella else 'is not literally the discipline title'}, "
+        reason = (f"Internal: the APELLA subject {'is not entered' if not apella else 'does not count as identical to the discipline title'}, "
                   f"and only {pct}% of the work is in the subject, below the 50% needed by exception.")
         short = f"not met: internal, {pct}% < 50%"
     elif path == "not_met":
@@ -81,7 +89,7 @@ def determine(elector_type: str | None, apella: str | None, discipline_title: st
                          else "the same-field question was not judged")
         if not extensive:
             fails.append(f"only {n} papers are in the subject (at least {settings.extensive_min_papers} needed)")
-        reason = (f"External: the APELLA subject {'is not entered' if not apella else 'is not literally the discipline title'}, "
+        reason = (f"External: the APELLA subject {'is not entered' if not apella else 'does not count as identical to the discipline title'}, "
                   f"and " + " and ".join(fails) + ".")
         short = "not met: " + ("not same field" if not same_scientific_field else f"{n} < {settings.extensive_min_papers} papers")
     else:
@@ -90,7 +98,7 @@ def determine(elector_type: str | None, apella: str | None, discipline_title: st
     return {
         "path": path, "label": LABELS[path], "label_el": LABELS_EL[path], "reason": reason, "short": short,
         "qualifies": path in ("identity", "internal_50", "external_field"),
-        "elector_type": elector_type or None, "apella_field": apella or None, "literal_identity": identity,
+        "elector_type": elector_type or None, "apella_field": apella or None, "literal_identity": identity, "identity_basis": identity_basis,
         "in_field_publications": in_field_publications, "in_field_percent": in_field_percent,
         "share_basis": settings.legal_share_basis,
         "extensive_record": extensive, "extensive_min_papers": settings.extensive_min_papers,

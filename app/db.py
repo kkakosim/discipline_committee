@@ -179,9 +179,12 @@ def connect():
                 conn.execute("UPDATE authors SET elector_type = NULL WHERE id = ?", (aid,))
             d_cols = {r[1] for r in conn.execute("PRAGMA table_info(disciplines)")}
             for col in ("greek_summary_json TEXT", "greek_summary_key TEXT", "weights_json TEXT", "screen_json TEXT", "subagg_json TEXT",
-                        "subareas_manual_json TEXT"):
+                        "subareas_manual_json TEXT", "identity_mode TEXT"):
                 if col.split()[0] not in d_cols:
                     conn.execute(f"ALTER TABLE disciplines ADD COLUMN {col}")
+            f_cols = {r[1] for r in conn.execute("PRAGMA table_info(formal_matches)")}
+            if "same_title" not in f_cols:  # 1: the subject is the title itself (e.g. translated); NULL: not checked
+                conn.execute("ALTER TABLE formal_matches ADD COLUMN same_title INTEGER")
             e_cols = {r[1] for r in conn.execute("PRAGMA table_info(discipline_experts)")}
             if "inputs_key" not in e_cols:  # what the Greek text was written from; differs -> outdated
                 conn.execute("ALTER TABLE discipline_experts ADD COLUMN inputs_key TEXT")
@@ -270,15 +273,28 @@ def elector_types(did: int) -> dict[str, str]:
 
 def get_formal_match(did: int, text_key: str, apella_norm: str) -> dict | None:
     with connect() as c:
-        row = c.execute("SELECT score, reason FROM formal_matches WHERE discipline_id = ? AND text_key = ? AND apella_norm = ?",
+        row = c.execute("SELECT score, reason, same_title FROM formal_matches WHERE discipline_id = ? AND text_key = ? AND apella_norm = ?",
                         (did, text_key, apella_norm)).fetchone()
-    return {"score": row[0], "reason": row[1]} if row else None
+    return {"score": row[0], "reason": row[1], "same_title": None if row[2] is None else bool(row[2])} if row else None
 
 
-def save_formal_match(did: int, text_key: str, apella_norm: str, score: int, reason: str) -> None:
+def save_formal_match(did: int, text_key: str, apella_norm: str, score: int, reason: str,
+                      same_title: bool | None = None) -> None:
     with connect() as c:
-        c.execute("INSERT OR REPLACE INTO formal_matches VALUES (?, ?, ?, ?, ?, ?)",
-                  (did, text_key, apella_norm, score, reason, time.time()))
+        c.execute("INSERT OR REPLACE INTO formal_matches (discipline_id, text_key, apella_norm, score, reason, created_at, "
+                  "same_title) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                  (did, text_key, apella_norm, score, reason, time.time(), None if same_title is None else int(same_title)))
+
+
+def set_formal_same_title(did: int, text_key: str, apella_norm: str, same_title: bool) -> None:
+    with connect() as c:
+        c.execute("UPDATE formal_matches SET same_title = ? WHERE discipline_id = ? AND text_key = ? AND apella_norm = ?",
+                  (int(same_title), did, text_key, apella_norm))
+
+
+def set_identity_mode(did: int, mode: str | None) -> None:
+    with connect() as c:
+        c.execute("UPDATE disciplines SET identity_mode = ? WHERE id = ?", (mode, did))
 
 
 def get_apella_field(author_id: str) -> str | None:

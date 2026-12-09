@@ -38,6 +38,10 @@ class Settings:
     # counted as an "extensive published record" (εκτενές δημοσιευμένο έργο); the law gives no number.
     elector_rules_path: str = os.getenv("ELECTOR_RULES_PATH", "rules/elector_rules.md")
     extensive_min_papers: int = int(_float("EXTENSIVE_MIN_PAPERS", 10))
+    # When an APELLA subject counts as identical to the discipline title (default; each discipline can override):
+    # literal = same wording; translation = also the same title in another language; near = also near-identical
+    # wording (the formal match calls it the same subject, score >= 85).
+    identity_mode: str = os.getenv("IDENTITY_MODE", "literal").strip().lower()
     # Which papers count for the legal share and record: "core" only, or "broad" (core + adjacent).
     # Combined score: weighted mean of the formal-title match, the subarea analysis and the article share.
     # The formal (APELLA) subject is the primary legal criterion, so it weighs most.
@@ -127,6 +131,7 @@ SECTIONS = [
     ("Legal criteria", [
         ("LEGAL_SHARE_BASIS", "legal_share_basis", "choice", ["core", "broad"], None, "Papers counted for the 50% test and the extensive record. Changing it re-scores rankings."),
         ("EXTENSIVE_MIN_PAPERS", "extensive_min_papers", "int", 0, 1000, "In-field papers that count as an extensive published record."),
+        ("IDENTITY_MODE", "identity_mode", "choice", ["literal", "translation", "near"], None, "Default for when an APELLA subject counts as identical to the discipline title: literal wording; or also its translation; or also near-identical wording. Each discipline can override it."),
         ("FORMAL_SAME_FIELD", "formal_same_field", "float", 0, 100, "Formal-title match at or above this counts as the same scientific field."),
         ("ELECTOR_RULES_PATH", "elector_rules_path", "readonly", None, None, "File with the legal text sent to the AI (edit the file itself)."),
     ]),
