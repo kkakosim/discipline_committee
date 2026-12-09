@@ -107,6 +107,39 @@ def _ratio(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, norm(a), norm(b)).ratio()
 
 
+def clean_spellings(names: list[str]) -> list[str]:
+    """Keep Latin-script spellings only, without case/accent duplicates, in the given order."""
+    out, keys = [], set()
+    for n in names:
+        n = re.sub(r"\s+", " ", str(n or "")).strip()
+        if not n or not all(c.isascii() or unicodedata.category(c) == "Mn" or "LATIN" in unicodedata.name(c, "")
+                            for c in n if c.isalpha()):
+            continue
+        k = norm(n)
+        if k not in keys:
+            keys.add(k)
+            out.append(n)
+    return out
+
+
+def _inst_match(target: str, insts: list[str]) -> float:
+    if not target or not insts:
+        return 0.0
+    s = max(_ratio(target, i) for i in insts)
+    t = set(norm(target).split()) - {"UNIVERSITY", "OF", "THE", "COLLEGE", "INSTITUTE"}
+    if t and any(t <= set(norm(i).split()) for i in insts):
+        s = 1.0
+    return s
+
+
+def institution_scores(cand: dict, institution_en: str, institution_raw: str) -> tuple[float, float]:
+    """(match against current institutions, match against past ones), each 0..1."""
+    cur = [i for i in cand.get("institutions") or [] if i]
+    past = [i for i in cand.get("past_institutions") or [] if i and i not in cur]
+    return (max(_inst_match(t, cur) for t in (institution_en, institution_raw)),
+            max(_inst_match(t, past) for t in (institution_en, institution_raw)))
+
+
 def score_candidate(cand: dict, names: list[str], institution_en: str, institution_raw: str) -> float:
     """0..1: how well an OpenAlex author fits a register row."""
     cand_names = [cand.get("name") or "", *(cand.get("alternative_names") or [])]
@@ -120,14 +153,7 @@ def score_candidate(cand: dict, names: list[str], institution_en: str, instituti
             surname = max(_ratio(vs[-1], c) for c in cs)          # surname anywhere in the candidate name
             first = max((_ratio(vs[0], c) if len(c) > 1 else (1.0 if vs[0][0] == c[0] else 0.0)) for c in cs)
             name_s = max(name_s, 0.65 * surname + 0.35 * first)
-    insts = [i for i in (cand.get("institutions") or []) + (cand.get("past_institutions") or []) if i]
-    inst_s = 0.0
-    for target in (institution_en, institution_raw):
-        if target and insts:
-            inst_s = max(inst_s, max(_ratio(target, i) for i in insts))
-            t = set(norm(target).split()) - {"UNIVERSITY", "OF", "THE", "COLLEGE", "INSTITUTE"}
-            if t and any(t <= set(norm(i).split()) for i in insts):
-                inst_s = 1.0
+    inst_s = max(institution_scores(cand, institution_en, institution_raw))
     activity = min(1.0, (cand.get("works_count") or 0) / 30)
     return round(0.55 * name_s + 0.35 * inst_s + 0.10 * activity, 3)
 
@@ -143,13 +169,17 @@ def find_candidates(names: list[str], institution_en: str, institution_raw: str)
     ranked = sorted(seen.values(), key=lambda c: score_candidate(c, names, institution_en, institution_raw), reverse=True)
     out = []
     for c in ranked[:CANDIDATES_PER_ROW]:
-        c = {**c, "match_score": score_candidate(c, names, institution_en, institution_raw)}
+        cur, past = institution_scores(c, institution_en, institution_raw)
+        c = {**c, "match_score": score_candidate(c, names, institution_en, institution_raw),
+             "institution_match": "current" if cur >= 0.8 else "past" if past >= 0.8 else "none"}
         try:
             c["top_works"] = openalex.top_works(c["id"])
         except openalex.OpenAlexError:
             c["top_works"] = []
         out.append(c)
-    if out and out[0]["match_score"] >= 0.75 and (len(out) == 1 or out[0]["match_score"] - out[1]["match_score"] >= 0.1):
+    # Auto-suggest only when the register's institution is a current affiliation (a past-only match may be
+    # a namesake or an old record), the score is high and the runner-up is clearly behind.
+    if out and out[0]["match_score"] >= 0.75 and out[0]["institution_match"] == "current" and (len(out) == 1 or out[0]["match_score"] - out[1]["match_score"] >= 0.1):
         out[0]["suggested"] = True
     return out
 
@@ -179,7 +209,7 @@ def _match_all(import_id: int) -> None:
             try:
                 s = spell.get(n)
                 full = f"{d.get('first_name', '')} {d.get('surname', '')}".strip()
-                names = list(s.latin_names) if s else []
+                names = clean_spellings(list(s.latin_names) if s else [])
                 fallback = f"{elot(d.get('first_name', ''))} {elot(d.get('surname', ''))}".strip() if is_greek(full) else full.title()
                 if fallback not in names:
                     names.append(fallback)

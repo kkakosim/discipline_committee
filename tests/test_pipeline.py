@@ -342,3 +342,13 @@ def test_bulk_import_flow(env, monkeypatch):
     assert expert["model"] == "claude-opus-5-5" and expert["fallbacks"] == "default"
     assert c.post(f"/api/imports/{iid}/add", json={"choices": {"1": "bad"}}).status_code == 422
     assert c.post("/api/imports", content=b"not a workbook").status_code == 400
+
+
+def test_spelling_cleanup_and_past_affiliation():
+    from app import importer
+    assert importer.clean_spellings(["Georgios Kokkoris", "Georgios Kokkorис", "georgios kokkoris", "Geórgios Kokkoris", ""]) == [
+        "Georgios Kokkoris"]
+    cand = {"name": "Michael Vlachogiannis", "institutions": ["University of West Attica"],
+            "past_institutions": ["University of Thessaly"], "works_count": 19}
+    cur, past = importer.institution_scores(cand, "University of Thessaly", "ΠΑΝΕΠΙΣΤΗΜΙΟ ΘΕΣΣΑΛΙΑΣ")
+    assert cur < 0.8 and past == 1.0

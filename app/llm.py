@@ -291,6 +291,7 @@ Greek and in capitals) return:
   first, in "First Last" order. Include the ELOT 743 transliteration, common informal variants (e.g. Σπυρίδων ->
   Spyros, Ιωάννης -> Yannis/John, Δημήτριος -> Dimitris/Demetrios, Χρήστος -> Christos/Chris), and spelling variants
   (b/v, ch/h/kh, ou/u, i/y). If the name is already in Latin script, return it in normal capitalisation first.
+  Use the nominative case only (Karapantsios, never Karapantsiou), Latin letters only, and no repeated spellings.
 - institution_en: the institution's usual English name (e.g. ΑΠΘ -> Aristotle University of Thessaloniki, ΕΜΠ ->
   National Technical University of Athens, ΠΑΝΕΠΙΣΤΗΜΙΟ ΠΑΤΡΩΝ -> University of Patras); empty if unknown.
 - department_en: the department in English; empty if not given.

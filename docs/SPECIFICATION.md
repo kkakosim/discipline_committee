@@ -308,13 +308,16 @@ included, in the order they were marked.
 2. **Spellings** (`llm.latin_spellings`, batches of 40, effort `low`): 2-5 likely English spellings
    per name (ELOT 743, informal forms such as Σπυρίδων → Spyros, b/v, ch/h variants), plus English
    institution and department names. The deterministic ELOT 743 transliteration (`elot`) is always
-   added, and is the only variant if Claude is unavailable.
+   added, and is the only variant if Claude is unavailable. `clean_spellings` drops variants with
+   non-Latin letters (Haiku occasionally mixes in Cyrillic) and case/accent duplicates.
 3. **Candidates** (`find_candidates`): OpenAlex author search for up to 4 variants, merged, scored
    `0.55 × name + 0.35 × institution + 0.10 × activity` where name compares surname and first name
    (initials allowed) with the candidate's display and alternative names, institution compares the
    register institution (English and original) with current and past OpenAlex affiliations, and
    activity is works/30 capped at 1. Top 5 are kept with their 2 most cited works. The best is
-   **Suggested** if its score is at least 0.75 and 0.1 above the next.
+   **Suggested** if its score is at least 0.75, 0.1 above the next, and the register institution
+   matches a *current* affiliation. Each candidate carries `institution_match` (`current`, `past`,
+   `none`); a past-only match is shown in the UI as a warning to check it is the same person.
 4. **Review** (UI): per row, choose a candidate, "Not in this list", or a manual search.
    "Select all suggested" fills in suggestions for untouched rows. Nothing is written to the pool
    before **Add selected**.
