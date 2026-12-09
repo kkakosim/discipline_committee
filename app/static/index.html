@@ -52,6 +52,10 @@
   .banner { background:var(--accent-soft); border:1px solid #cddbf7; border-radius:8px; padding:10px 12px; margin:6px 0 12px; font-size:14px; }
   tr.rel td { border-top:0; padding-top:0; } .rel-box { background:#f3faf6; border-left:3px solid var(--ok); padding:8px 10px; border-radius:4px; font-size:14px; }
   tr.cut td { border-bottom:2px dashed #9bb3e6; padding:0; height:0; }
+  .expert { border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin-top:12px; }
+  .expert textarea { min-height:170px; font-size:14px; }
+  .warn { color:var(--mid); font-weight:600; }
+  .apella { display:flex; gap:6px; align-items:center; margin:6px 0; } .apella input { flex:1; padding:5px 8px; font-size:13px; }
   select { font:inherit; padding:4px 6px; border-radius:6px; border:1px solid var(--line); }
 </style>
 </head>
@@ -169,6 +173,19 @@ async function showDiscipline(id, runId) {
       <div id="runBody"></div>
     </section>
 
+    <section id="expSec">
+      <div class="spread">
+        <div><h4>Subject matter experts</h4><div class="meta">Researchers with at least 50% of their total work in this discipline («Τουλάχιστον 50% του συνολικού έργου στο γνωστικό αντικείμενο»). Each gets a justification in Greek, following the committee template.</div></div>
+        <button class="btn sec" id="docxBtn" style="white-space:nowrap">Download Word</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <select id="expPick" class="grow"></select>
+        <button class="btn" id="expAdd">Mark as expert</button>
+      </div>
+      <div class="err" id="expErr"></div>
+      <div id="expList"></div>
+    </section>
+
     <section>
       <div class="spread">
         <div><h4>Find researchers</h4><div class="meta">Suggests OpenAlex authors with the most papers matching this discipline's subareas in recent years. Add the ones you want to the pool.</div></div>
@@ -190,8 +207,73 @@ async function showDiscipline(id, runId) {
   $("runBtn").onclick = startRun;
   $("runPick").onchange = () => loadRun(+$("runPick").value);
   $("discBtn").onclick = discover;
+  $("expAdd").onclick = async () => {
+    const aid = $("expPick").value; if (!aid) return;
+    $("expErr").textContent = "";
+    try { await api(`/api/disciplines/${d.id}/experts`, { method: "POST", json: { author_id: aid } }); loadExperts(); }
+    catch (e) { $("expErr").textContent = e.message; }
+  };
+  $("docxBtn").onclick = () => { window.location.href = `/api/disciplines/${d.id}/experts/export.docx`; };
+  loadExperts();
   const first = runId || d.runs[0]?.id;
   if (first) loadRun(first);
+}
+
+// ---------- subject matter experts ----------
+let expTimer = null;
+async function loadExperts() {
+  if (expTimer) { clearTimeout(expTimer); expTimer = null; }
+  if (state.view !== "disc" || !$("expList")) return;
+  const did = state.disc.id;
+  let list;
+  try { list = (await api(`/api/disciplines/${did}/experts`)).results; } catch (e) { $("expErr").textContent = e.message; return; }
+  if (state.view !== "disc" || state.disc.id !== did || !$("expList")) return;
+  const marked = new Set(list.map(e => e.author_id));
+  $("expPick").innerHTML = `<option value="">Choose a researcher from the pool…</option>` +
+    state.pool.filter(a => !marked.has(a.id)).map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.institutions[0] || a.id)})</option>`).join("");
+  $("docxBtn").style.display = list.some(e => e.status === "done") ? "" : "none";
+  // Keep what the user is typing: skip redraw of cards being edited.
+  const editing = document.activeElement && document.activeElement.closest && document.activeElement.closest(".expert");
+  if (!editing) $("expList").innerHTML = list.length ? list.map((e, i) => expertCard(e, i)).join("") : `<div class="empty">No experts marked yet.</div>`;
+  bindExpertCards(did);
+  if (list.some(e => e.status === "queued" || e.status === "running")) expTimer = setTimeout(loadExperts, 3000);
+}
+
+function expertCard(e, i) {
+  const a = e.author || {}, st = e.stats;
+  const busy = e.status === "queued" || e.status === "running";
+  const pctLine = st ? `<span class="${st.in_field_percent < 50 ? "warn" : ""}">${st.in_field_publications} of ${st.total_publications} papers in this discipline (${st.in_field_percent}%)${st.in_field_percent < 50 ? " · below the 50% requirement" : ""}</span>${st.incomplete ? ` <span class="warn">· only ${st.total_publications} of ${st.openalex_works_count} works fetched</span>` : ""}` : "";
+  return `<div class="expert" data-aid="${esc(e.author_id)}">
+    <div class="spread">
+      <div><b>${i + 1}. ${esc(e.heading_name || a.name)}</b>${e.heading_institution ? ` <span class="meta">(${esc(e.heading_institution)})</span>` : ""}
+        <div class="meta">${esc(a.name || "")} · ${esc((a.institutions || [])[0] || "")} ${pctLine ? "· " + pctLine : ""}</div></div>
+      <div class="row"><button class="btn sec small" data-act="regen" ${busy ? "disabled" : ""}>Regenerate</button><button class="btn danger small" data-act="remove">Remove</button></div>
+    </div>
+    <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" data-apella value="${esc(e.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small" data-act="apella">Save</button></div>
+    ${busy ? `<div class="meta">Counting papers in the discipline and writing the Greek justification…</div>` : ""}
+    ${e.status === "error" ? `<div class="err">${esc(e.error)}</div>` : ""}
+    ${e.status === "done" ? `
+      <textarea data-text>${esc(e.justification)}</textarea>
+      <div class="row" style="margin-top:6px"><button class="btn small" data-act="save">Save text</button>${e.edited ? `<span class="meta">Edited by hand</span>` : ""}</div>
+      <div style="margin-top:8px"><b>Ενδεικτικές δημοσιεύσεις:</b><ul class="ev">${e.indicative.map(r => `<li>${r.doi ? `<a href="${esc(r.doi)}" target="_blank" rel="noopener">${esc(r.reference)}</a>` : esc(r.reference)}</li>`).join("")}</ul></div>` : ""}
+  </div>`;
+}
+
+function bindExpertCards(did) {
+  $("expList").querySelectorAll(".expert").forEach(card => {
+    const aid = card.dataset.aid;
+    card.querySelectorAll("button[data-act]").forEach(b => b.onclick = async () => {
+      const act = b.dataset.act; b.disabled = true;
+      try {
+        if (act === "regen") await api(`/api/disciplines/${did}/experts/${aid}/regenerate`, { method: "POST" });
+        if (act === "remove") await api(`/api/disciplines/${did}/experts/${aid}`, { method: "DELETE" });
+        if (act === "save") await api(`/api/disciplines/${did}/experts/${aid}`, { method: "PUT", json: { justification: card.querySelector("[data-text]").value } });
+        if (act === "apella") { await api(`/api/authors/${aid}/apella`, { method: "PUT", json: { apella_field: card.querySelector("[data-apella]").value } }); b.textContent = "Saved · regenerate to use it"; }
+      } catch (e) { alertInline(card, e.message); }
+      if (document.activeElement) document.activeElement.blur();
+      if (act !== "apella") loadExperts(); else b.disabled = false;
+    });
+  });
 }
 
 async function startRun() {
@@ -245,6 +327,11 @@ async function loadRun(runId, wasRunning = false) {
     try { await api(`/api/runs/${runId}/baseline`, { method: "POST", json: { author_id: btn.dataset.base } }); loadRun(runId, true); }
     catch (e) { btn.disabled = false; alertInline($("runBody"), e.message); }
   });
+  $("runBody").querySelectorAll("button[data-expert]").forEach(btn => btn.onclick = async (ev) => {
+    ev.stopPropagation(); btn.disabled = true;
+    try { await api(`/api/disciplines/${state.disc.id}/experts`, { method: "POST", json: { author_id: btn.dataset.expert } }); btn.textContent = "Marked as expert"; loadExperts(); $("expSec").scrollIntoView({ behavior: "smooth" }); }
+    catch (e) { btn.disabled = false; alertInline($("runBody"), e.message); }
+  });
   if ($("clearBase")) $("clearBase").onclick = async () => { await api(`/api/runs/${runId}/baseline`, { method: "POST", json: { author_id: null } }); loadRun(runId); };
   if (running) state.pollTimer = setTimeout(() => loadRun(runId, r.status !== "done"), 2500);
 }
@@ -266,7 +353,10 @@ function rankRow(x, i, canBase) {
       ${res.subareas.map(s => `<div class="sa"><div class="spread"><b>${esc(s.name)}</b><span><b>${s.combined_score}%</b> <span class="meta">Claude ${s.ai_score} · similarity ${s.similarity_score} · weight ${Math.round(s.weight * 100)}%</span></span></div>
         <div>${esc(s.justification)}</div>
         ${s.evidence.length ? `<ul class="ev">${s.evidence.map(e => `<li>${e.doi ? `<a href="${esc(e.doi)}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)} (${esc(e.year)})</li>`).join("")}</ul>` : ""}</div>`).join("")}
-      ${canBase && !x.is_baseline ? `<div style="margin-top:8px"><button class="btn sec small" data-base="${esc(x.author_id)}">Use as baseline</button> <span class="meta">Everyone scoring ${res.overall_percent}% or more gets a relevance justification.</span></div>` : ""}
+      <div class="row" style="margin-top:8px">
+        ${canBase && !x.is_baseline ? `<button class="btn sec small" data-base="${esc(x.author_id)}">Use as baseline</button> <span class="meta">Everyone scoring ${res.overall_percent}% or more gets a relevance justification.</span>` : ""}
+        <button class="btn sec small" data-expert="${esc(x.author_id)}">Mark as subject matter expert</button>
+      </div>
       <div class="meta" style="margin-top:6px">Score per subarea = ${Math.round(res.method.ai_weight * 100)}% Claude + ${Math.round((1 - res.method.ai_weight) * 100)}% text similarity (${esc(res.method.similarity_backend)}); overall weighted by subarea. Papers ${esc(res.cache?.source || "")} ${fmtDate(res.cache?.fetched_at)}.</div>
     </td></tr>`;
 }
@@ -309,7 +399,8 @@ async function showPool() {
     <section>
       <h4>In the pool (${state.pool.length})</h4>
       ${state.pool.length ? `<table><thead><tr><th>Researcher</th><th>Papers</th><th>Fetched</th><th></th></tr></thead><tbody>${state.pool.map(a => `
-        <tr><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div></td>
+        <tr><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
+          <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" data-apella="${esc(a.id)}" value="${esc(a.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small" data-apsave="${esc(a.id)}">Save</button></div></td>
           <td>${a.cached_papers}</td><td class="meta">${fmtDate(a.works_fetched_at)}</td>
           <td><button class="btn danger small" data-rm="${esc(a.id)}">Remove</button></td></tr>`).join("")}</tbody></table>`
         : `<div class="empty">No researchers yet. Search above, or open a discipline and use Find researchers.</div>`}
@@ -330,6 +421,11 @@ async function showPool() {
   const refreshPoolTable = async () => { const q = $("q").value, res = $("sRes").innerHTML; await showPool(); $("q").value = q; $("sRes").innerHTML = res; bindAddButtons($("sRes"), refreshPoolTable); };
   $("searchBtn").onclick = search;
   $("q").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
+  document.querySelectorAll("button[data-apsave]").forEach(b => b.onclick = async () => {
+    const id = b.dataset.apsave, v = document.querySelector(`input[data-apella="${CSS.escape(id)}"]`).value;
+    try { await api(`/api/authors/${id}/apella`, { method: "PUT", json: { apella_field: v } }); b.textContent = "Saved"; setTimeout(() => b.textContent = "Save", 1500); }
+    catch (e) { alertInline(b.closest("td"), e.message); }
+  });
   document.querySelectorAll("button[data-rm]").forEach(b => b.onclick = async () => { await api(`/api/pool/${b.dataset.rm}`, { method: "DELETE" }); showPool(); });
 }
 

@@ -1,0 +1,172 @@
+"""Subject matter experts of a discipline: researchers the user marks as having at least 50% of
+their work in the discipline, each with a Greek justification modelled on the committee template."""
+from __future__ import annotations
+
+import datetime as dt
+import io
+import re
+import traceback
+
+from . import db, llm, openalex, service
+
+GREEK_MONTHS = ["Ιανουάριος", "Φεβρουάριος", "Μάρτιος", "Απρίλιος", "Μάιος", "Ιούνιος", "Ιούλιος",
+                "Αύγουστος", "Σεπτέμβριος", "Οκτώβριος", "Νοέμβριος", "Δεκέμβριος"]
+PAPERS_FOR_PROMPT = 40
+
+
+def _field_text(d: dict) -> str:
+    return f"{d['title']}\n\n{d['description']}"
+
+
+def greek_summary(d: dict) -> dict:
+    """Greek summary bullets and counting criterion for the discipline, regenerated after an edit."""
+    cached, key = db.get_greek_summary(d["id"])
+    if cached and key == d["key"]:
+        return cached
+    s = llm.greek_field_summary(d["title"], d["description"]).model_dump()
+    db.save_greek_summary(d["id"], d["key"], s)
+    return s
+
+
+def short_author(name: str) -> str:
+    """'Ioannis D. Dimakopoulos' -> 'Dimakopoulos I.D.' (reference style of the template)."""
+    parts = [p for p in re.split(r"\s+", name.strip()) if p]
+    if len(parts) < 2:
+        return name.strip()
+    initials = "".join(p[0] + "." for p in parts[:-1] if p[0].isalpha())
+    return f"{parts[-1]} {initials}"
+
+
+def reference(w: dict) -> str:
+    names = [short_author(a) for a in (w.get("authors") or []) if a]
+    authors = ", ".join(names[:12]) + (", et al." if len(names) > 12 else "")
+    venue = w.get("venue") or ""
+    tail = f"{venue} ({w.get('year')})" if venue else f"({w.get('year')})"
+    return f"{authors}, {w['title']}, {tail}" if authors else f"{w['title']}, {tail}"
+
+
+def compute_stats(works: list[dict], in_field: set[str], profile: dict) -> dict:
+    years = [w["year"] for w in works if w.get("year")]
+    inside = [w for w in works if w["id"] in in_field]
+    total = len(works)
+    return {
+        "total_publications": total,
+        "since_year": min(years) if years else None,
+        "articles_and_reviews": sum(1 for w in works if w.get("type") in ("article", "review")),
+        "total_citations": sum(w.get("cited_by_count") or 0 for w in works),
+        "in_field_publications": len(inside),
+        "in_field_percent": round(100 * len(inside) / total) if total else 0,
+        "in_field_citations": sum(w.get("cited_by_count") or 0 for w in inside),
+        # OpenAlex may list more works than were fetched (MAX_WORKS_PER_AUTHOR).
+        "openalex_works_count": profile.get("works_count"),
+        "incomplete": bool(profile.get("works_count") and profile["works_count"] > total + 5
+                           and total >= service.settings.max_works_per_author),
+    }
+
+
+def generate(did: int, author_id: str) -> None:
+    """Classify the researcher's papers, compute statistics and write the Greek text."""
+    try:
+        db.upsert_expert(did, author_id, status="running", error=None)
+        d = service.get_discipline(did)
+        summary = greek_summary(d)
+        author, works, _ = service.load_author_works(author_id)
+        if works and any("authors" not in w for w in works):  # cached before author lists were stored
+            author, works, _ = service.load_author_works(author_id, force_refresh=True)
+        if not works:
+            raise service.NotFound("No papers found for this researcher in OpenAlex.")
+        in_field = llm.classify_in_field(_field_text(d), works)
+        stats = compute_stats(works, in_field, author)
+
+        inside = sorted((w for w in works if w["id"] in in_field), key=lambda w: w.get("cited_by_count") or 0, reverse=True)
+        papers = [{"id": w["id"], "title": w["title"], "venue": w.get("venue"), "year": w.get("year"),
+                   "citations": w.get("cited_by_count"), "keywords": (w.get("keywords") or [])[:4]}
+                  for w in inside[:PAPERS_FOR_PROMPT]]
+        researcher = {"name": author.get("name"), "alternative_names": author.get("alternative_names"),
+                      "institutions": author.get("institutions"), "top_topics": author.get("top_topics")}
+        prompt_stats = {k: stats[k] for k in ("total_publications", "since_year", "articles_and_reviews",
+                                              "total_citations", "in_field_publications", "in_field_percent",
+                                              "in_field_citations")}
+        text = llm.greek_expert_justification(d["title"], summary["summary_bullets"], researcher,
+                                              db.get_apella_field(author_id), prompt_stats, papers)
+        by_id = {w["id"]: w for w in inside}
+        picked = [by_id[i] for i in text.indicative_work_ids if i in by_id][:5]
+        for w in inside:  # top up with the most cited if Claude returned fewer than 5
+            if len(picked) >= 5:
+                break
+            if w not in picked:
+                picked.append(w)
+        picked.sort(key=lambda w: w.get("year") or 0)
+        db.upsert_expert(did, author_id, status="done", error=None, stats_json=stats,
+                         heading_name=text.heading_name.strip(), heading_institution=text.heading_institution.strip(),
+                         justification=text.justification.strip(),
+                         indicative_json=[{"id": w["id"], "doi": w.get("doi"), "reference": reference(w)} for w in picked],
+                         edited=0)
+    except (openalex.OpenAlexError, llm.LLMError, service.NotFound) as e:
+        db.upsert_expert(did, author_id, status="error", error=str(e))
+    except Exception as e:
+        traceback.print_exc()
+        db.upsert_expert(did, author_id, status="error", error=f"Unexpected error: {e}")
+
+
+def mark(did: int, author_id: str) -> None:
+    service.get_discipline(did)
+    author, _ = db.get_author(author_id)
+    if author is None:
+        service.add_to_pool(author_id)
+    db.upsert_expert(did, author_id, status="queued", error=None)
+    service._executor.submit(generate, did, author_id)
+
+
+def regenerate(did: int, author_id: str) -> None:
+    db.upsert_expert(did, author_id, status="queued", error=None)
+    service._executor.submit(generate, did, author_id)
+
+
+def mark_interrupted() -> None:
+    with db.connect() as c:
+        c.execute("UPDATE discipline_experts SET status = 'error', error = 'Interrupted by a server restart; regenerate.' "
+                  "WHERE status IN ('queued', 'running')")
+
+
+def _thousands(n: int) -> str:
+    return f"{n:,}".replace(",", ".")
+
+
+def export_docx(did: int) -> bytes:
+    """Word document in the structure of the committee template."""
+    from docx import Document
+    from docx.shared import Pt
+
+    d = service.get_discipline(did)
+    experts = [e for e in db.list_experts(did) if e["status"] == "done"]
+    summary = greek_summary(d)
+    today = dt.date.today()
+
+    doc = Document()
+    style = doc.styles["Normal"]
+    style.font.name = "Calibri"
+    style.font.size = Pt(11)
+    doc.add_heading("Αιτιολόγηση ένταξης εξωτερικών εκλεκτόρων ίδιου γνωστικού αντικειμένου", level=1)
+    p = doc.add_paragraph()
+    p.add_run("Γνωστικό αντικείμενο: ").bold = True
+    p.add_run(f"«{d['title']}».")
+    doc.add_paragraph().add_run("Συνοπτική περιγραφή του γνωστικού αντικειμένου:").bold = True
+    for b in summary["summary_bullets"]:
+        doc.add_paragraph(b, style="List Bullet")
+    doc.add_paragraph(
+        "Προτείνεται η ένταξη των παρακάτω εξωτερικών μελών στους εκλέκτορες ίδιου γνωστικού αντικειμένου. "
+        f"Τα βιβλιομετρικά στοιχεία προέρχονται από τη βάση OpenAlex ({GREEK_MONTHS[today.month - 1]} {today.year}). "
+        f"Ως έργο εντός του γνωστικού αντικειμένου μετρήθηκαν οι δημοσιεύσεις που {summary['counting_criterion'].rstrip('.')}. "
+        "Η καταμέτρηση στηρίχθηκε στους τίτλους και στα περιοδικά δημοσίευσης."
+    )
+    for i, e in enumerate(experts, 1):
+        inst = e.get("heading_institution") or (e["author"].get("institutions") or [""])[0]
+        doc.add_heading(f"{i}. {e['heading_name'] or e['author'].get('name')}" + (f" ({inst})" if inst else ""), level=2)
+        doc.add_paragraph(e["justification"] or "")
+        doc.add_paragraph().add_run("Ενδεικτικές δημοσιεύσεις:").bold = True
+        for ref in e["indicative"]:
+            doc.add_paragraph(ref["reference"], style="List Bullet")
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()

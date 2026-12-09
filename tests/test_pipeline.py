@@ -13,11 +13,12 @@ WORKS = [
     {"id": "W1", "doi": "https://doi.org/10.1/a", "title": "Deep reinforcement learning for robotic grasping",
      "year": 2023, "cited_by_count": 50, "type": "article", "venue": "ICRA",
      "abstract": "We train robot manipulators with deep reinforcement learning policies for grasping objects.",
-     "keywords": ["reinforcement learning", "robotics"], "topics": ["Robot Manipulation"]},
+     "keywords": ["reinforcement learning", "robotics"], "topics": ["Robot Manipulation"],
+     "authors": ["Ada Lovelace", "Grace Hopper"]},
     {"id": "W2", "doi": None, "title": "Soil microbiome diversity in arid regions", "year": 2019,
      "cited_by_count": 10, "type": "article", "venue": "Soil Biology",
      "abstract": "Bacterial community composition of desert soils measured by amplicon sequencing.",
-     "keywords": ["soil", "microbiome"], "topics": ["Soil Microbiology"]},
+     "keywords": ["soil", "microbiome"], "topics": ["Soil Microbiology"], "authors": ["Ada Lovelace"]},
 ]
 
 DECOMP = {"field_name": "Robot learning", "subareas": [
@@ -41,7 +42,15 @@ def fake_claude(requests_seen):
         body = json.loads(request.content)
         requests_seen.append(body)
         content = body["messages"][0]["content"]
-        if "justification_input" in content:
+        if "<papers>" in content:
+            out = {"in_field_ids": ["W1", "W999"]}
+        elif content.startswith("<title>"):
+            out = {"summary_bullets": ["Προσανατολισμός στη ρομποτική μάθηση."], "counting_criterion": "αφορούν ρομποτική μάθηση"}
+        elif content.startswith("<input>"):
+            assert "Ρομποτική" in content or "apella_field" in content
+            out = {"heading_name": "Lovelace Ada", "heading_institution": "Uni",
+                   "justification": "Στο OpenAlex καταγράφονται 2 δημοσιεύσεις.", "indicative_work_ids": ["W1"]}
+        elif "justification_input" in content:
             out = {"justification": BASELINE_TEXT[0]}
             calls_by_kind["baseline"] = calls_by_kind.get("baseline", 0) + 1
         else:
@@ -197,3 +206,43 @@ def test_old_database_is_migrated(tmp_path, monkeypatch):
     con.commit(); con.close()
     monkeypatch.setattr(db, "settings", config.Settings(db_path=str(path)))
     assert db.list_pool() == []
+
+
+def test_subject_matter_experts(env):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    c.post("/api/pool", json={"author_id": "A1"})
+    assert c.put("/api/authors/A1/apella", json={"apella_field": "Ρομποτική"}).status_code == 200
+    assert c.get("/api/pool").json()["results"][0]["apella_field"] == "Ρομποτική"
+    assert c.post(f"/api/disciplines/{d['id']}/experts", json={"author_id": "A1"}).status_code == 200
+    for _ in range(200):
+        e = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"][0]
+        if e["status"] not in ("queued", "running"):
+            break
+        time.sleep(0.02)
+    assert e["status"] == "done", e
+    assert e["stats"]["in_field_publications"] == 1 and e["stats"]["in_field_percent"] == 50
+    assert e["stats"]["total_publications"] == 2 and e["stats"]["since_year"] == 2019
+    assert e["heading_name"] == "Lovelace Ada" and e["apella_field"] == "Ρομποτική"
+    assert e["indicative"][0]["reference"].startswith("Lovelace A., Hopper G., Deep reinforcement")
+    # Hand edits are kept and flagged.
+    c.put(f"/api/disciplines/{d['id']}/experts/A1", json={"justification": "Νέο κείμενο."})
+    e = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"][0]
+    assert e["justification"] == "Νέο κείμενο." and e["edited"] is True
+    # Word export.
+    r = c.get(f"/api/disciplines/{d['id']}/experts/export.docx")
+    assert r.status_code == 200 and r.content[:2] == b"PK"
+    import docx, io
+    text = "\n".join(p.text for p in docx.Document(io.BytesIO(r.content)).paragraphs)
+    assert "Αιτιολόγηση ένταξης" in text and "1. Lovelace Ada (Uni)" in text and "Νέο κείμενο." in text
+    assert "Προσανατολισμός στη ρομποτική μάθηση." in text and "αφορούν ρομποτική μάθηση." in text
+    c.delete(f"/api/disciplines/{d['id']}/experts/A1")
+    assert c.get(f"/api/disciplines/{d['id']}/experts").json()["results"] == []
+
+
+def test_short_author():
+    from app.experts import short_author
+    assert short_author("Ioannis D. Dimakopoulos") == "Dimakopoulos I.D."
+    assert short_author("Plato") == "Plato"

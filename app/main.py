@@ -5,11 +5,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import db, llm, openalex, service
+from . import db, experts, llm, openalex, service
 from .config import settings
 
 STATIC = Path(__file__).parent / "static"
@@ -19,6 +19,7 @@ AUTHOR_ID = r"^A\d+$"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     service.mark_interrupted_runs()
+    experts.mark_interrupted()
     yield
 
 
@@ -46,6 +47,20 @@ class PoolAdd(BaseModel):
 
 class BaselineIn(BaseModel):
     author_id: str | None = Field(default=None, pattern=AUTHOR_ID)  # None clears the baseline
+
+
+class ApellaIn(BaseModel):
+    apella_field: str | None = Field(default=None, max_length=500)
+
+
+class ExpertAdd(BaseModel):
+    author_id: str = Field(pattern=AUTHOR_ID)
+
+
+class ExpertEdit(BaseModel):
+    heading_name: str | None = Field(default=None, max_length=300)
+    heading_institution: str | None = Field(default=None, max_length=300)
+    justification: str | None = Field(default=None, max_length=10000)
 
 
 class RunIn(BaseModel):
@@ -123,6 +138,47 @@ def set_baseline(run_id: int, body: BaselineIn):
     return _guard(service.set_baseline, run_id, body.author_id)
 
 
+# ---- subject matter experts ----
+
+@app.get("/api/disciplines/{did}/experts")
+def list_experts(did: int):
+    _guard(service.get_discipline, did)
+    return {"results": db.list_experts(did)}
+
+
+@app.post("/api/disciplines/{did}/experts")
+def add_expert(did: int, body: ExpertAdd):
+    _guard(experts.mark, did, body.author_id)
+    return {"ok": True}
+
+
+@app.post("/api/disciplines/{did}/experts/{author_id}/regenerate")
+def regenerate_expert(did: int, author_id: str):
+    _guard(experts.regenerate, did, author_id)
+    return {"ok": True}
+
+
+@app.put("/api/disciplines/{did}/experts/{author_id}")
+def edit_expert(did: int, author_id: str, body: ExpertEdit):
+    fields = {k: v.strip() for k, v in body.model_dump().items() if v is not None}
+    if fields:
+        db.upsert_expert(did, author_id, **fields, edited=1)
+    return {"ok": True}
+
+
+@app.delete("/api/disciplines/{did}/experts/{author_id}")
+def remove_expert(did: int, author_id: str):
+    db.delete_expert(did, author_id)
+    return {"ok": True}
+
+
+@app.get("/api/disciplines/{did}/experts/export.docx")
+def export_experts(did: int):
+    data = _guard(experts.export_docx, did)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f'attachment; filename="experts-discipline-{did}.docx"'})
+
+
 # ---- researchers ----
 
 @app.get("/api/authors/search")
@@ -141,6 +197,12 @@ def list_pool():
 @app.post("/api/pool")
 def add_to_pool(body: PoolAdd):
     return _guard(service.add_to_pool, body.author_id)
+
+
+@app.put("/api/authors/{author_id}/apella")
+def set_apella(author_id: str, body: ApellaIn):
+    db.set_apella_field(author_id, (body.apella_field or "").strip())
+    return {"ok": True}
 
 
 @app.delete("/api/pool/{author_id}")

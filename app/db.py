@@ -64,6 +64,21 @@ CREATE TABLE IF NOT EXISTS results (
 );
 CREATE INDEX IF NOT EXISTS results_lookup ON results (discipline_key, author_id, status);
 CREATE INDEX IF NOT EXISTS results_run ON results (run_id);
+CREATE TABLE IF NOT EXISTS discipline_experts (
+    discipline_id INTEGER NOT NULL,
+    author_id TEXT NOT NULL,
+    status TEXT NOT NULL,              -- queued | running | done | error
+    error TEXT,
+    stats_json TEXT,
+    heading_name TEXT,
+    heading_institution TEXT,
+    justification TEXT,
+    indicative_json TEXT,
+    edited INTEGER NOT NULL DEFAULT 0,  -- 1 once the user has edited the text
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (discipline_id, author_id)
+);
 CREATE TABLE IF NOT EXISTS baseline_notes (
     run_id INTEGER NOT NULL,
     baseline_author_id TEXT NOT NULL,
@@ -95,6 +110,12 @@ def connect():
                 conn.execute("ALTER TABLE authors ADD COLUMN in_pool INTEGER NOT NULL DEFAULT 0")
             if "added_at" not in cols:
                 conn.execute("ALTER TABLE authors ADD COLUMN added_at REAL")
+            if "apella_field" not in cols:
+                conn.execute("ALTER TABLE authors ADD COLUMN apella_field TEXT")
+            d_cols = {r[1] for r in conn.execute("PRAGMA table_info(disciplines)")}
+            for col in ("greek_summary_json TEXT", "greek_summary_key TEXT"):
+                if col.split()[0] not in d_cols:
+                    conn.execute(f"ALTER TABLE disciplines ADD COLUMN {col}")
             run_cols = {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
             for col in ("baseline_author_id TEXT", "baseline_status TEXT", "baseline_error TEXT"):
                 if col.split()[0] not in run_cols:
@@ -135,10 +156,22 @@ def list_pool() -> list[dict]:
     with connect() as c:
         rows = c.execute(
             "SELECT a.profile_json, a.works_fetched_at, a.added_at, "
-            "(SELECT COUNT(*) FROM works w WHERE w.author_id = a.id) AS n "
+            "(SELECT COUNT(*) FROM works w WHERE w.author_id = a.id) AS n, a.apella_field "
             "FROM authors a WHERE a.in_pool = 1 ORDER BY a.added_at"
         ).fetchall()
-    return [{**json.loads(r[0]), "works_fetched_at": r[1], "added_at": r[2], "cached_papers": r[3]} for r in rows]
+    return [{**json.loads(r[0]), "works_fetched_at": r[1], "added_at": r[2], "cached_papers": r[3],
+             "apella_field": r[4]} for r in rows]
+
+
+def set_apella_field(author_id: str, text: str | None) -> None:
+    with connect() as c:
+        c.execute("UPDATE authors SET apella_field = ? WHERE id = ?", (text or None, author_id))
+
+
+def get_apella_field(author_id: str) -> str | None:
+    with connect() as c:
+        row = c.execute("SELECT apella_field FROM authors WHERE id = ?", (author_id,)).fetchone()
+    return row[0] if row else None
 
 
 def pool_ids() -> list[str]:
@@ -213,6 +246,7 @@ def update_discipline(did: int, title: str, description: str) -> dict | None:
 def delete_discipline(did: int) -> None:
     with connect() as c:
         c.execute("DELETE FROM results WHERE discipline_id = ?", (did,))
+        c.execute("DELETE FROM discipline_experts WHERE discipline_id = ?", (did,))
         c.execute("DELETE FROM runs WHERE discipline_id = ?", (did,))
         c.execute("DELETE FROM disciplines WHERE id = ?", (did,))
 
@@ -324,3 +358,57 @@ def save_baseline_note(run_id: int, baseline_author_id: str, author_id: str, jus
             "VALUES (?, ?, ?, ?, ?, ?)",
             (run_id, baseline_author_id, author_id, justification, error, time.time()),
         )
+
+
+# ---------- subject matter experts ----------
+
+def save_greek_summary(did: int, key: str, summary: dict) -> None:
+    with connect() as c:
+        c.execute("UPDATE disciplines SET greek_summary_json = ?, greek_summary_key = ? WHERE id = ?",
+                  (json.dumps(summary, ensure_ascii=False), key, did))
+
+
+def get_greek_summary(did: int) -> tuple[dict | None, str | None]:
+    with connect() as c:
+        row = c.execute("SELECT greek_summary_json, greek_summary_key FROM disciplines WHERE id = ?", (did,)).fetchone()
+    return (json.loads(row[0]) if row and row[0] else None, row[1] if row else None)
+
+
+def upsert_expert(did: int, author_id: str, **fields) -> None:
+    now = time.time()
+    with connect() as c:
+        c.execute(
+            "INSERT INTO discipline_experts (discipline_id, author_id, status, created_at, updated_at) "
+            "VALUES (?, ?, 'queued', ?, ?) ON CONFLICT(discipline_id, author_id) DO NOTHING",
+            (did, author_id, now, now),
+        )
+        if fields:
+            for k in ("stats_json", "indicative_json"):
+                if k in fields and not isinstance(fields[k], (str, type(None))):
+                    fields[k] = json.dumps(fields[k], ensure_ascii=False)
+            sets = ", ".join(f"{k} = ?" for k in fields)
+            c.execute(f"UPDATE discipline_experts SET {sets}, updated_at = ? WHERE discipline_id = ? AND author_id = ?",
+                      (*fields.values(), now, did, author_id))
+
+
+def delete_expert(did: int, author_id: str) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM discipline_experts WHERE discipline_id = ? AND author_id = ?", (did, author_id))
+
+
+def list_experts(did: int) -> list[dict]:
+    with connect() as c:
+        rows = c.execute(
+            "SELECT e.*, a.profile_json, a.apella_field FROM discipline_experts e "
+            "LEFT JOIN authors a ON a.id = e.author_id WHERE e.discipline_id = ? ORDER BY e.created_at",
+            (did,),
+        ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["author"] = json.loads(d.pop("profile_json")) if d.get("profile_json") else {"id": d["author_id"]}
+        d["stats"] = json.loads(d.pop("stats_json")) if d.get("stats_json") else None
+        d["indicative"] = json.loads(d.pop("indicative_json")) if d.get("indicative_json") else []
+        d["edited"] = bool(d["edited"])
+        out.append(d)
+    return out

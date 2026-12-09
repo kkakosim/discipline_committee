@@ -15,6 +15,10 @@ match a scientific discipline.
   matching its subareas; add the ones you want to the pool.
 - **Baseline.** In a finished ranking, pick one researcher as the baseline: everyone scoring at or
   above them gets a justification of why they are equally or more relevant, without naming them.
+- **Subject matter experts.** Per discipline, mark researchers with at least 50% of their work in
+  it. Each gets a Greek justification in the committee template's structure (paper counts, share
+  in the discipline, citations, 5 indicative publications), editable, and the list downloads as a
+  Word document. Every researcher can carry their formal APELLA subject.
 - **Rank.** Score the whole pool, or only selected researchers, against a discipline. Runs work in
   the background with a progress bar; every run is kept in the discipline's history. A researcher
   already scored against the same discipline text and papers is not re-scored (no extra Claude cost)

@@ -23,7 +23,7 @@ AUTHOR_FIELDS = (
 )
 WORK_FIELDS = (
     "id,doi,title,publication_year,cited_by_count,type,"
-    "abstract_inverted_index,keywords,topics,primary_location"
+    "abstract_inverted_index,keywords,topics,primary_location,authorships"
 )
 
 
@@ -118,6 +118,8 @@ def normalize_work(w: dict) -> dict:
         "abstract": reconstruct_abstract(w.get("abstract_inverted_index")),
         "keywords": [k.get("display_name") for k in (w.get("keywords") or []) if k.get("display_name")],
         "topics": [t.get("display_name") for t in (w.get("topics") or []) if t.get("display_name")],
+        # Author names in byline order (capped), used for publication references.
+        "authors": [((a.get("author") or {}).get("display_name") or "") for a in (w.get("authorships") or [])][:40],
     }
 
 
