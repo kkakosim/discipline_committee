@@ -57,7 +57,7 @@ def add_to_pool(author_id: str) -> dict:
 def discipline_key(d: dict) -> str:
     # Results are reused only while the text, model and score blend are unchanged.
     raw = (f"{d['title']}\n{d['description']}\n{settings.model_for('judge')}\n{settings.ai_weight}\n"
-           f"{hashlib.sha1(settings.elector_rules().encode()).hexdigest()}")
+           f"{hashlib.sha1(settings.elector_rules().encode()).hexdigest()}\n{settings.legal_share_basis}")
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
@@ -127,7 +127,10 @@ def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition
     apella, _ = db.get_legal_fields(author["id"]) if author.get("id") else (None, None)
     judgment = llm.judge_match(author, decomp, per_subarea_works, profile_summary(works), apella)
     # Share of all papers in the discipline (cheap model, titles only), for the legal criteria.
-    in_field = llm.classify_in_field(field_text or decomp.field_name, works)
+    verdicts = llm.classify_papers(field_text or decomp.field_name, works)
+    in_field = llm.counted_ids(verdicts)
+    core = sum(1 for v in verdicts.values() if v == "core")
+    adjacent = sum(1 for v in verdicts.values() if v == "adjacent")
     by_name = {j.name.strip().lower(): j for j in judgment.subareas}
     own_names = {s.name.strip().lower() for s in decomp.subareas}
     same_shape = len(judgment.subareas) == len(decomp.subareas)
@@ -159,6 +162,7 @@ def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition
         "legal_inputs": {
             "in_field_publications": len(in_field),
             "in_field_percent": round(100 * len(in_field) / len(works)),
+            "core_publications": core, "adjacent_publications": adjacent,
             "same_scientific_field": judgment.same_scientific_field,
             "same_field_reason": judgment.same_field_reason,
             "apella_used": apella or None,
@@ -259,6 +263,7 @@ def legal_for(result: dict, discipline_title: str) -> dict | None:
     apella, kind = db.get_legal_fields(result["author_id"])
     out = legal.determine(kind, apella, discipline_title, li["in_field_publications"], li["in_field_percent"],
                           li["same_scientific_field"])
+    out["core_publications"], out["adjacent_publications"] = li.get("core_publications"), li.get("adjacent_publications")
     out["same_field_reason"] = li.get("same_field_reason")
     # The same-field judgment was made with the APELLA subject at scoring time.
     out["stale"] = (apella or None) != li.get("apella_used")

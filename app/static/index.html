@@ -59,7 +59,9 @@
   .listctl { margin:6px 0 10px; } .listctl input[type=search] { flex:1; padding:6px 9px; font-size:13px; }
   .listctl select { font-size:13px; padding:5px; } .sorted tr.cut { display:none; }
   .legal { margin:6px 0; font-size:13px; } .legal ul { margin:4px 0 0 18px; padding:0; }
-  .etype { font-size:13px; padding:3px 5px; }
+  .etype { font-size:12px; padding:2px 4px; width:auto; }
+  .rowctl { display:flex; gap:12px; align-items:center; margin:4px 0 2px; } .rowctl .etype { margin-left:0 !important; }
+  .xtoggle { display:flex; gap:4px; align-items:center; cursor:pointer; }
   .apella { display:flex; gap:6px; align-items:center; margin:6px 0; } .apella input { flex:1; padding:5px 8px; font-size:13px; }
   .cand { display:flex; gap:8px; align-items:flex-start; padding:6px 8px; border:1px solid var(--line); border-radius:7px; margin-bottom:6px; cursor:pointer; }
   .cand:hover { border-color:var(--accent); } .cand.sel { border-color:var(--accent); background:var(--accent-soft); }
@@ -102,14 +104,15 @@ function fold(t) {
     .replace(GR_RE, m => GR[m]).replace(/ph/g, "f").replace(/y/g, "i").replace(/mp/g, "b").replace(/[^a-z0-9]+/g, " ").trim();
 }
 function surnameKey(name) { const p = String(name || "").trim().split(/\s+/); return fold(p[p.length - 1] + " " + p.slice(0, -1).join(" ")); }
-function itemAttrs(name, texts, order, expert = false) {
-  return `data-item data-expert="${expert ? 1 : 0}" data-order="${order}" data-sort="${esc(surnameKey(name))}" data-search="${esc(fold([name, ...texts.flat()].filter(Boolean).join(" ")))}"`;
+function itemAttrs(name, texts, order, expert = false, etype = "") {
+  return `data-item data-expert="${expert ? 1 : 0}" data-etype-v="${etype || "none"}" data-order="${order}" data-sort="${esc(surnameKey(name))}" data-search="${esc(fold([name, ...texts.flat()].filter(Boolean).join(" ")))}"`;
 }
-function listControls(id, defaultLabel, expertsFilter = false) {
-  const st = state.lists[id] || (state.lists[id] = { q: "", sort: "default", experts: false });
+function listControls(id, defaultLabel, expertsFilter = false, etypeFilter = expertsFilter) {
+  const st = state.lists[id] || (state.lists[id] = { q: "", sort: "default", experts: "all", etype: "all" });
   return `<div class="row listctl" data-list="${id}"><input type="search" placeholder="Filter by name or affiliation (Greek or Latin)" value="${esc(st.q)}">
     <select><option value="default">${esc(defaultLabel)}</option><option value="name">Surname A–Z</option><option value="name-desc">Surname Z–A</option></select>
-    ${expertsFilter ? `<label class="meta" style="display:flex;gap:4px;align-items:center;white-space:nowrap"><input type="checkbox" data-xonly ${st.experts ? "checked" : ""}> Experts only</label>` : ""}
+    ${expertsFilter ? `<select data-xf><option value="all">Experts and relevant</option><option value="expert">Subject matter experts</option><option value="relevant">Relevant only (not experts)</option></select>` : ""}
+    ${etypeFilter ? `<select data-tf><option value="all">Internal and external</option><option value="internal">Internal</option><option value="external">External</option><option value="none">Type not set</option></select>` : ""}
     <span class="meta" data-count></span></div>`;
 }
 function bindListControls(id, root) {
@@ -118,7 +121,8 @@ function bindListControls(id, root) {
   sel.value = st.sort;
   inp.oninput = () => { st.q = inp.value; applyList(id, root()); };
   sel.onchange = () => { st.sort = sel.value; applyList(id, root()); };
-  const xo = box.querySelector("[data-xonly]"); if (xo) xo.onchange = () => { st.experts = xo.checked; applyList(id, root()); };
+  const xf = box.querySelector("[data-xf]"); if (xf) { xf.value = st.experts; xf.onchange = () => { st.experts = xf.value; applyList(id, root()); }; }
+  const tf = box.querySelector("[data-tf]"); if (tf) { tf.value = st.etype; tf.onchange = () => { st.etype = tf.value; applyList(id, root()); }; }
   applyList(id, root());
 }
 function applyList(id, root) {
@@ -127,12 +131,14 @@ function applyList(id, root) {
   const items = [...root.querySelectorAll("[data-item]")];
   const words = fold(st.q).split(" ").filter(Boolean);
   let shown = 0;
-  items.forEach(el => { const ok = words.every(w => el.dataset.search.includes(w)) && (!st.experts || el.dataset.expert === "1"); el.hidden = !ok; el.style.display = ok ? "" : "none"; shown += ok; });
+  items.forEach(el => { const ok = words.every(w => el.dataset.search.includes(w)) 
+      && (st.experts === "all" || !st.experts || (st.experts === "expert") === (el.dataset.expert === "1"))
+      && (!st.etype || st.etype === "all" || el.dataset.etypeV === st.etype); el.hidden = !ok; el.style.display = ok ? "" : "none"; shown += ok; });
   const key = st.sort === "default" ? (el => +el.dataset.order) : (el => el.dataset.sort);
   const sorted = [...items].sort((a, b) => { const x = key(a), y = key(b); const c = typeof x === "number" ? x - y : x.localeCompare(y); return st.sort === "name-desc" ? -c : c; });
   sorted.forEach(el => el.parentNode.appendChild(el));
   root.classList.toggle("sorted", st.sort !== "default");
-  if (box) box.querySelector("[data-count]").textContent = st.q || st.experts ? `${shown} of ${items.length}` : "";
+  if (box) box.querySelector("[data-count]").textContent = shown < items.length ? `${shown} of ${items.length}` : "";
 }
 
 // ---------- legal criteria for same-subject electors ----------
@@ -149,18 +155,20 @@ function legalDetail(l) {
   return `<div class="legal"><b>Legal criteria:</b> ${esc(l.label)} <span class="meta">(${esc(l.label_el)})</span><ul>
     <li>Elector type: ${esc(l.elector_type === "internal" ? "internal (member of the department)" : l.elector_type === "external" ? "external" : "not set")}</li>
     <li>APELLA subject: ${l.apella_field ? "«" + esc(l.apella_field) + "»" + (l.literal_identity ? ", identical to the discipline" : ", not identical to the discipline") : "not entered"}</li>
-    <li>Papers in the discipline: ${l.in_field_publications} (${l.in_field_percent}% of the papers checked)${l.extensive_record ? "" : ` · fewer than ${l.extensive_min_papers}, so not counted as an extensive record`}</li>
+    <li>Papers counted in the discipline: ${l.in_field_publications} (${l.in_field_percent}% of the papers checked)${l.core_publications != null ? ` · ${l.core_publications} core, ${l.adjacent_publications} adjacent; counting ${l.share_basis === "broad" ? "core + adjacent" : "core only"}` : ""}${l.extensive_record ? "" : ` · fewer than ${l.extensive_min_papers}, so not an extensive record`}</li>
     <li>Same scientific field: ${yes(l.same_scientific_field)}${l.same_field_reason ? " · " + esc(l.same_field_reason) : ""}</li>
     ${l.stale ? `<li class="warn">The APELLA subject changed after this assessment: re-score or regenerate to update the same-field judgment.</li>` : ""}</ul></div>`;
 }
 function electorSelect(id, value) {
-  return `<select class="etype" data-etype="${esc(id)}" title="Internal: member of the department; external: from another institution or department">
-    <option value="" ${value ? "" : "selected"}>Elector type…</option><option value="internal" ${value === "internal" ? "selected" : ""}>Internal</option><option value="external" ${value === "external" ? "selected" : ""}>External</option></select>`;
+  return `<select class="etype" style="margin-left:6px" onclick="event.stopPropagation()" data-etype="${esc(id)}" title="Internal: member of the department; external: from another institution or department">
+    <option value="" ${value ? "" : "selected"}>Internal / External?</option><option value="internal" ${value === "internal" ? "selected" : ""}>Internal</option><option value="external" ${value === "external" ? "selected" : ""}>External</option></select>`;
 }
 function bindElectorSelects(root, after) {
   root.querySelectorAll("select[data-etype]").forEach(sel => sel.onchange = async (ev) => {
     ev.stopPropagation();
-    try { await api(`/api/authors/${sel.dataset.etype}/elector_type`, { method: "PUT", json: { elector_type: sel.value || null } }); const p = state.pool.find(a => a.id === sel.dataset.etype); if (p) p.elector_type = sel.value || null; after && after(); }
+    try { await api(`/api/authors/${sel.dataset.etype}/elector_type`, { method: "PUT", json: { elector_type: sel.value || null } }); const p = state.pool.find(a => a.id === sel.dataset.etype); if (p) p.elector_type = sel.value || null;
+      const it = sel.closest("[data-item]"); if (it) it.dataset.etypeV = sel.value || "none";
+      after && after(); }
     catch (e) { alertInline(sel.parentNode, e.message); }
   });
   root.querySelectorAll("select[data-etype]").forEach(sel => sel.onclick = ev => ev.stopPropagation());
@@ -315,7 +323,7 @@ function expertPanel(e) {
     <div class="spread"><div><b>Subject matter expert</b> ${legalBadge(e.legal)}
         <div class="meta">${e.heading_name ? esc(e.heading_name) + (e.heading_institution ? " (" + esc(e.heading_institution) + ")" : "") + " · " : ""}${pctLine}</div></div>
       <div class="row"><button class="btn sec small" data-act="regen" ${busy ? "disabled" : ""}>Regenerate</button></div></div>
-    <div class="apella">${electorSelect(e.author_id, e.elector_type)}<span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" data-apella value="${esc(e.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small" data-act="apella">Save</button></div>
+    <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" data-apella value="${esc(e.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small" data-act="apella">Save</button></div>
     ${busy ? `<div class="meta">Counting papers in the discipline and writing the Greek justification…</div>` : ""}
     ${e.status === "error" ? `<div class="err">${esc(e.error)}</div>` : ""}
     ${e.status === "done" ? `${legalDetail(e.legal)}
@@ -338,9 +346,9 @@ function expertToggle(aid) {
 // Marked experts that are not in the ranking shown (e.g. marked under another run).
 function expertOnlyRow(e, n) {
   const a = e.author || {}, p = state.pool.find(q => q.id === e.author_id) || {};
-  return `<tbody ${itemAttrs(a.name || e.author_id, [e.heading_name, e.heading_institution, a.alternative_names || [], a.institutions || [], e.apella_field], 100000 + n, true)}>
+  return `<tbody ${itemAttrs(a.name || e.author_id, [e.heading_name, e.heading_institution, a.alternative_names || [], a.institutions || [], e.apella_field], 100000 + n, true, p.elector_type || e.elector_type)}>
     <tr class="click" data-id="${esc(e.author_id)}"><td>–</td>
-      <td><b>${esc(a.name || e.author_id)}</b>${expertChip(e)}${legalBadge(e.legal)} ${expertToggle(e.author_id)}<div class="meta">${esc((a.institutions || [])[0] || "")} · not scored in this ranking</div></td><td></td><td></td></tr>
+      <td><b>${esc(a.name || e.author_id)}</b>${expertChip(e)}${legalBadge(e.legal)}<div class="rowctl">${expertToggle(e.author_id)}${electorSelect(e.author_id, p.elector_type || e.elector_type)}</div><div class="meta">${esc((a.institutions || [])[0] || "")} · not scored in this ranking</div></td><td></td><td></td></tr>
     <tr class="detail" data-id="${esc(e.author_id)}" ${state.open.has(e.author_id) ? "" : "hidden"}><td></td><td colspan="3">${expertPanel(e)}</td></tr></tbody>`;
 }
 
@@ -450,16 +458,16 @@ function rankRow(x, i, canBase, cut) {
   const rel = x.above_baseline ? `<tr class="rel"><td></td><td colspan="3"><div class="rel-box">${x.baseline_justification ? `<b>Why relevant:</b> ${esc(x.baseline_justification)}`
       : x.baseline_error ? `<span class="err">${esc(x.baseline_error)}</span>` : `<span class="meta">Writing justification…</span>`}</div></td></tr>` : "";
   const top = [...res.subareas].sort((p, q) => q.weight - p.weight);
-  return `<tbody ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], p.past_institutions || [], p.apella_field, p.register ? [p.register.institution, p.register.department] : [], ex?.heading_name], i, !!ex)}><tr class="click" data-id="${esc(x.author_id)}">
+  return `<tbody ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], p.past_institutions || [], p.apella_field, p.register ? [p.register.institution, p.register.department] : [], ex?.heading_name], i, !!ex, p.elector_type)}><tr class="click" data-id="${esc(x.author_id)}">
       <td>${i + 1}</td>
-      <td><b>${esc(a.name)}</b>${badge}${expertChip(ex)}${legalBadge(x.legal)} ${expertToggle(x.author_id)}<div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · click for details</div></td>
+      <td><b>${esc(a.name)}</b>${badge}${expertChip(ex)}${legalBadge(x.legal)}<div class="rowctl">${expertToggle(x.author_id)}${electorSelect(x.author_id, p.elector_type)}</div><div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · click for details</div></td>
       <td><span class="pct" style="color:${color(res.overall_percent)}">${res.overall_percent}%</span><div class="bar"><div style="width:${res.overall_percent}%; background:${color(res.overall_percent)}"></div></div></td>
       <td><div class="minibars">${top.map(s => `<div><div class="lbl"><span>${esc(s.name)}</span><span>${s.combined_score}</span></div><div class="bar" style="margin:0"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div></div>`).join("")}</div></td>
     </tr>${rel}
     <tr class="detail" data-id="${esc(x.author_id)}" ${state.open.has(x.author_id) ? "" : "hidden"}><td></td><td colspan="3">
       <p style="margin:0 0 6px">${esc(res.overall_justification)}</p>
       ${legalDetail(x.legal)}
-      <div class="row" style="margin:4px 0 8px"><span class="meta">Elector type:</span>${electorSelect(x.author_id, p.elector_type)}<span class="meta">Set the APELLA subject in the researcher pool.</span></div>
+
       ${res.subareas.map(s => `<div class="sa"><div class="spread"><b>${esc(s.name)}</b><span><b>${s.combined_score}%</b> <span class="meta">Claude ${s.ai_score} · similarity ${s.similarity_score} · weight ${Math.round(s.weight * 100)}%</span></span></div>
         <div>${esc(s.justification)}</div>
         ${s.evidence.length ? `<ul class="ev">${s.evidence.map(e => `<li>${e.doi ? `<a href="${esc(e.doi)}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)} (${esc(e.year)})</li>`).join("")}</ul>` : ""}</div>`).join("")}
@@ -515,9 +523,9 @@ async function showPool() {
     </section>
     <section>
       <h4>In the pool (${state.pool.length})</h4>
-      ${state.pool.length ? listControls("pool", "In the order added") : ""}
+      ${state.pool.length ? listControls("pool", "In the order added", false, true) : ""}
       ${state.pool.length ? `<table id="poolTable"><thead><tr><th>Researcher</th><th>Papers</th><th>Fetched</th><th></th></tr></thead><tbody>${state.pool.map((a, i) => `
-        <tr ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.past_institutions || [], a.apella_field, a.register ? [a.register.institution, a.register.department, a.register.surname, a.register.first_name] : []], i)}><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
+        <tr ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.past_institutions || [], a.apella_field, a.register ? [a.register.institution, a.register.department, a.register.surname, a.register.first_name] : []], i, false, a.elector_type)}><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
           ${a.register ? `<div class="meta">Register: ${esc([a.register.rank, a.register.department, a.register.institution, a.register.apella_code ? "ΑΠΕΛΛΑ " + a.register.apella_code : ""].filter(Boolean).join(" · "))}</div>` : ""}
           <div class="apella">${electorSelect(a.id, a.elector_type)}<span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" data-apella="${esc(a.id)}" value="${esc(a.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small" data-apsave="${esc(a.id)}">Save</button></div></td>
           <td>${a.cached_papers}</td><td class="meta">${fmtDate(a.works_fetched_at)}</td>

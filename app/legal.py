@@ -63,6 +63,7 @@ def determine(elector_type: str | None, apella: str | None, discipline_title: st
         "qualifies": path in ("identity", "internal_50", "external_field"),
         "elector_type": elector_type or None, "apella_field": apella or None, "literal_identity": identity,
         "in_field_publications": in_field_publications, "in_field_percent": in_field_percent,
+        "share_basis": settings.legal_share_basis,
         "extensive_record": extensive, "extensive_min_papers": settings.extensive_min_papers,
         "same_scientific_field": same_scientific_field,
     }

@@ -75,8 +75,11 @@ def generate(did: int, author_id: str) -> None:
             author, works, _ = service.load_author_works(author_id, force_refresh=True)
         if not works:
             raise service.NotFound("No papers found for this researcher in OpenAlex.")
-        in_field = llm.classify_in_field(_field_text(d), works)
+        verdicts = llm.classify_papers(_field_text(d), works)
+        in_field = llm.counted_ids(verdicts)
         stats = compute_stats(works, in_field, author)
+        stats["core_publications"] = sum(1 for v in verdicts.values() if v == "core")
+        stats["adjacent_publications"] = sum(1 for v in verdicts.values() if v == "adjacent")
 
         inside = sorted((w for w in works if w["id"] in in_field), key=lambda w: w.get("cited_by_count") or 0, reverse=True)
         papers = [{"id": w["id"], "title": w["title"], "venue": w.get("venue"), "year": w.get("year"),
@@ -124,6 +127,7 @@ def legal_for(e: dict, discipline_title: str) -> dict | None:
         return None
     out = legal.determine(e.get("elector_type"), e.get("apella_field"), discipline_title, st["in_field_publications"],
                           st["in_field_percent"], st.get("same_scientific_field"))
+    out["core_publications"], out["adjacent_publications"] = st.get("core_publications"), st.get("adjacent_publications")
     out["stale"] = "apella_used" in st and (e.get("apella_field") or None) != st["apella_used"]
     return out
 

@@ -37,6 +37,8 @@ class Settings:
     # counted as an "extensive published record" (εκτενές δημοσιευμένο έργο); the law gives no number.
     elector_rules_path: str = os.getenv("ELECTOR_RULES_PATH", "rules/elector_rules.md")
     extensive_min_papers: int = int(_float("EXTENSIVE_MIN_PAPERS", 10))
+    # Which papers count for the legal share and record: "core" only, or "broad" (core + adjacent).
+    legal_share_basis: str = os.getenv("LEGAL_SHARE_BASIS", "core").strip().lower()
 
     def elector_rules(self) -> str:
         """The rules text without <!-- comments -->, or "" if the file is missing."""

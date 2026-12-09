@@ -120,6 +120,7 @@ All are read once at import time from the environment or `.env`.
 | `CLAUDE_MODEL_MID` | `claude-sonnet-5-5` | Mid tier: baseline justifications. |
 | `CLAUDE_MODEL_FAST` | `claude-haiku-5-5` | Cheap tier: Latin spellings of Greek names, paper-in-field classification. |
 | `ELECTOR_RULES_PATH` | `rules/elector_rules.md` | Legal criteria for same-subject electors (Greek text, `<!-- -->` comments stripped), sent to Claude for judging and Greek texts (§7.11). Editing it changes the discipline key, so rankings re-score. |
+| `LEGAL_SHARE_BASIS` | `core` | Papers counted for the 50% share and the extensive record: `core` (strict) or `broad` (core + adjacent). Part of the discipline key. |
 | `EXTENSIVE_MIN_PAPERS` | `10` | In-field papers that count as an "extensive published record" for the external path (a guess; the law gives no number). |
 | `MODEL_<TASK>` | empty | Per-task override, e.g. `MODEL_CLASSIFY=claude-opus-5-5`. Tasks: DECOMPOSE, JUDGE, BASELINE, CLASSIFY, GREEK_SUMMARY, GREEK_EXPERT, SPELLING. |
 | `OPENALEX_API_KEY` | (none) | Optional. Raises the daily OpenAlex budget 10x and enables cursor paging. Sent as `Authorization: Bearer`. |
@@ -279,7 +280,9 @@ Generation (`experts.generate`, background, 3 in parallel with other work):
    stored (no `authors` key) are re-fetched once.
 2. **Classification**: `llm.classify_in_field` sends papers in batches of 150 (id, title, venue,
    year, 5 keywords) with the discipline title and description, effort `low`, and gets a verdict per
-   paper: `core`, `adjacent` or `outside`. Only `core` counts. The prompt is deliberately strict
+   paper (title, venue, keywords and the first 400 characters of the abstract, batches of 100):
+   `core`, `adjacent` or `outside`. Only `core` counts, unless `LEGAL_SHARE_BASIS=broad` (core +
+   adjacent); both counts are stored (`core_publications`, `adjacent_publications`). The prompt is deliberately strict
    (judge against the description, not the broad branch; when unsure, `adjacent`), because the
    count drives the 50% legal test. An earlier yes/no prompt counted 89-100% of papers as in-field
    for researchers with a 30% match.
@@ -310,7 +313,8 @@ and its closing sentence for that path. It also returns `same_scientific_field`,
 stats with `apella_used`. A justification is always written for a marked expert, even when the
 criteria are not met (the path badge then says so).
 
-Marking happens in the discipline's researcher listing (an **Expert** tick on each row); the
+Marking happens in the discipline's researcher listing (an **Expert** tick on each row, next to
+the Internal / External selector); the
 expert's Greek text, statistics, APELLA field and legal path show in that row's details. Marked
 experts that are not in the selected ranking are listed after it ("not scored in this ranking").
 
@@ -429,7 +433,9 @@ filter box and a sort menu (default order, surname A–Z, Z–A). Filtering is i
 over name, alternative names, current and past affiliations, register data and APELLA subject.
 Text is folded to one spelling: accents removed, Greek transliterated (ου→ou, μπ→b, θ→th, …,
 y→i, ph→f), so «Κοκκόρης», "kokkoris" and "Kokkóris" match each other. Surname sorting uses the
-last word of the name. The listing also has an **Experts only** filter.
+last word of the name. The listing also has two independent filters, *Experts / Relevant only* and *Internal / External / Type
+not set*; each row carries its own **Expert** tick and **Internal / External** selector, so any
+combination is possible. The pool has the type filter.
 
 ## 8. Data model (SQLite)
 
