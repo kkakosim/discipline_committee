@@ -989,6 +989,19 @@ def test_parent_subject_and_override_for_externals(env):
         assert "Works on theory only." in lg["reason"]
         c.put(f"/api/disciplines/{d['id']}/authors/A1/same_field", json={"value": None})
         assert c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["legal"]["same_field_basis"] == "parent"
+        # The grey-zone list: the AI's answer, then the committee's ruling, reused without new calls.
+        subj = c.get(f"/api/disciplines/{d['id']}/subjects").json()["subjects"]
+        assert [(x["subject"], x["ai_parent"], x["decision"]) for x in subj] == [("Computer Science", True, None)]
+        parents = calls_by_kind.get("parent", 0)
+        c.put(f"/api/disciplines/{d['id']}/subjects", json={"apella_norm": subj[0]["apella_norm"], "decision": False})
+        lg = c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["legal"]
+        assert lg["same_field_basis"] == "parent_rejected" and lg["path"] == "not_met"
+        c.put(f"/api/disciplines/{d['id']}/subjects", json={"apella_norm": subj[0]["apella_norm"], "decision": True})
+        assert c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["legal"]["same_field_basis"] == "parent_confirmed"
+        # A later ranking after a text edit reuses the stored answer: no new parent question.
+        c.put(f"/api/disciplines/{d['id']}", json={"title": "Robot learning", "description": "RL for manipulation and perception for robots."})
+        wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+        assert calls_by_kind.get("parent", 0) == parents
     finally:
         FORMAL[0] = {"relation": "same_field", "core_coverage": 42}
         PARENT[0] = False

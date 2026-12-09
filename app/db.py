@@ -101,6 +101,15 @@ CREATE TABLE IF NOT EXISTS discipline_members (
     elector_type TEXT,                 -- internal | external, per discipline
     PRIMARY KEY (discipline_id, author_id)
 );
+CREATE TABLE IF NOT EXISTS discipline_subjects (
+    discipline_id INTEGER NOT NULL,
+    apella_norm TEXT NOT NULL,         -- normalized APELLA subject
+    ai_parent INTEGER,                 -- the AI's answer: a broader subject that contains the discipline (1/0)
+    ai_reason TEXT,
+    decision INTEGER,                  -- the committee's ruling (1/0); NULL: not decided, the AI's answer applies
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (discipline_id, apella_norm)
+);
 CREATE TABLE IF NOT EXISTS formal_matches (
     discipline_id INTEGER NOT NULL,
     text_key TEXT NOT NULL,            -- hash of the discipline text, rules and model
@@ -301,6 +310,28 @@ def set_formal_parent(did: int, text_key: str, apella_norm: str, parent: bool, r
                   "AND text_key = ? AND apella_norm = ?", (int(parent), PARENT_VERSION, reason, did, text_key, apella_norm))
 
 
+def subject_rulings(did: int) -> dict[str, dict]:
+    with connect() as c:
+        b = lambda v: None if v is None else bool(v)
+        return {r[0]: {"ai_parent": b(r[1]), "ai_reason": r[2], "decision": b(r[3]), "updated_at": r[4]} for r in c.execute(
+            "SELECT apella_norm, ai_parent, ai_reason, decision, updated_at FROM discipline_subjects WHERE discipline_id = ?", (did,))}
+
+
+def set_subject_ai(did: int, apella_norm: str, parent: bool, reason: str | None) -> None:
+    with connect() as c:
+        c.execute("INSERT INTO discipline_subjects (discipline_id, apella_norm, ai_parent, ai_reason, updated_at) VALUES (?, ?, ?, ?, ?) "
+                  "ON CONFLICT (discipline_id, apella_norm) DO UPDATE SET ai_parent = excluded.ai_parent, "
+                  "ai_reason = COALESCE(excluded.ai_reason, ai_reason), updated_at = excluded.updated_at",
+                  (did, apella_norm, int(parent), reason, time.time()))
+
+
+def set_subject_decision(did: int, apella_norm: str, decision: bool | None) -> None:
+    with connect() as c:
+        c.execute("INSERT INTO discipline_subjects (discipline_id, apella_norm, decision, updated_at) VALUES (?, ?, ?, ?) "
+                  "ON CONFLICT (discipline_id, apella_norm) DO UPDATE SET decision = excluded.decision, updated_at = excluded.updated_at",
+                  (did, apella_norm, None if decision is None else int(decision), time.time()))
+
+
 def set_same_field_override(did: int, author_id: str, value: bool | None, note: str | None) -> None:
     with connect() as c:
         c.execute("INSERT INTO discipline_members (discipline_id, author_id, same_field_override, same_field_note) VALUES (?, ?, ?, ?) "
@@ -452,6 +483,7 @@ def delete_discipline(did: int) -> None:
         c.execute("DELETE FROM discipline_experts WHERE discipline_id = ?", (did,))
         c.execute("DELETE FROM discipline_members WHERE discipline_id = ?", (did,))
         c.execute("DELETE FROM formal_matches WHERE discipline_id = ?", (did,))
+        c.execute("DELETE FROM discipline_subjects WHERE discipline_id = ?", (did,))
         c.execute("DELETE FROM runs WHERE discipline_id = ?", (did,))
         c.execute("DELETE FROM disciplines WHERE id = ?", (did,))
 

@@ -413,7 +413,7 @@ def formal_match(d: dict, apella: str | None, compute: bool = True) -> dict | No
     if hit and compute and hit["parent"] is None and PARENT_MIN <= hit["score"] < settings.formal_same_field:
         hit["parent"] = check_parent(d, apella, key, norm)
     if hit or not compute:
-        return {**hit, "identity": False} if hit else None
+        return {**hit, "identity": False, "apella": apella} if hit else None
     subs = [{"name": x["name"], "description": x.get("description", "")}
             for x in ((d.get("decomposition") or {}).get("subareas") or [])] if d.get("decomposition_key") == d.get("key") else []
     m = llm.formal_subject_match(d["title"], d["description"], apella, subs)
@@ -423,18 +423,56 @@ def formal_match(d: dict, apella: str | None, compute: bool = True) -> dict | No
     if same is False and score < NEAR_IDENTITY_MIN:
         db.set_formal_same_title(d["id"], key, norm, False)
     parent = check_parent(d, apella, key, norm) if PARENT_MIN <= score < settings.formal_same_field else None
-    return {"score": score, "reason": m.reason, "identity": False, "same_title": same, "parent": parent}
+    return {"score": score, "reason": m.reason, "identity": False, "same_title": same, "parent": parent, "apella": apella}
 
 
 def check_parent(d: dict, apella: str, key: str, norm: str) -> bool | None:
     """Is the subject a broader one that contains the discipline (e.g. "Chemical Engineering")? Such a subject counts as
     the same scientific field for external electors (Kosta, 2026-12-09). Asked only below the same-field score."""
+    ruling = db.subject_rulings(d["id"]).get(norm) or {}
+    known = ruling.get("decision") if ruling.get("decision") is not None else ruling.get("ai_parent")
+    if known is not None:  # decided by the committee, or already answered for this discipline: no new call
+        db.set_formal_parent(d["id"], key, norm, known)
+        return known
     try:
         r = llm.parent_subject(d["title"], d["description"], apella)
     except llm.LLMError:
         return None
     db.set_formal_parent(d["id"], key, norm, r.contains_discipline)
+    db.set_subject_ai(d["id"], norm, r.contains_discipline, r.reason)
     return r.contains_discipline
+
+
+def discipline_subjects(did: int) -> list[dict]:
+    """The grey-zone APELLA subjects of the pool for this discipline (formal score 30-59: same branch, not the same
+    field), with the AI's answer to "does it contain the discipline?" and the committee's ruling."""
+    d = get_discipline(did)
+    rulings, key = db.subject_rulings(did), formal_text_key(d)
+    by_norm: dict[str, dict] = {}
+    for a in db.list_pool():
+        ap = (a.get("apella_field") or "").strip()
+        if not ap:
+            continue
+        norm = legal.norm_subject(ap)
+        row = by_norm.setdefault(norm, {"apella_norm": norm, "subject": ap, "researchers": []})
+        row["researchers"].append(a.get("name") or a["id"])
+    out = []
+    for norm, row in by_norm.items():
+        fm = db.get_formal_match(did, key, norm)
+        ru = rulings.get(norm) or {}
+        if not ru and not (fm and PARENT_MIN <= fm["score"] < settings.formal_same_field):
+            continue
+        if ru.get("ai_parent") is None and fm and fm.get("parent") is not None:  # answered before this list existed
+            db.set_subject_ai(did, norm, fm["parent"], None)
+            ru = {**ru, "ai_parent": fm["parent"]}
+        out.append({**row, "formal": fm["score"] if fm else None, "ai_parent": ru.get("ai_parent"),
+                    "ai_reason": ru.get("ai_reason"), "decision": ru.get("decision")})
+    return sorted(out, key=lambda r: (r["decision"] is not None, -(r["formal"] or 0)))
+
+
+def set_subject_decision(did: int, apella_norm: str, decision: bool | None) -> None:
+    get_discipline(did)
+    db.set_subject_decision(did, apella_norm, decision)
 
 
 _parent_pending: set = set()
@@ -498,6 +536,9 @@ def same_field_for(d: dict, aid: str, fm: dict | None, fallback: bool | None,
     if fm:
         if fm["score"] >= settings.formal_same_field:
             return True, "formal", None
+        ru = db.subject_rulings(d["id"]).get(legal.norm_subject(fm.get("apella") or "")) if fm.get("apella") else None
+        if ru and ru.get("decision") is not None:
+            return ru["decision"], "parent_confirmed" if ru["decision"] else "parent_rejected", None
         if fm.get("parent"):
             return True, "parent", None
         return False, "formal", None

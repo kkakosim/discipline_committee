@@ -167,7 +167,8 @@ function legalBadge(l) {
 }
 function legalDetail(l, aid) {
   if (!l) return "";
-  const sfBasis = { formal: "from the APELLA subject's match to the discipline", parent: "the APELLA subject is a broader subject that contains the discipline",
+  const sfBasis = { formal: "from the APELLA subject's match to the discipline", parent: "AI: the APELLA subject is a broader subject that contains the discipline; not yet confirmed (see grey-zone subjects)",
+    parent_confirmed: "the committee confirmed the APELLA subject contains the discipline", parent_rejected: "the committee ruled the APELLA subject does not contain the discipline",
     manual: "set by the committee", work: "judged from the work (no APELLA subject)" }[l.same_field_basis] || "";
   const ov = l.same_field_basis === "manual" ? (l.same_scientific_field ? "yes" : "no") : "";
   const override = aid ? `<div class="row ed" style="margin-top:4px" onclick="event.stopPropagation()"><span class="meta">Committee override of “same scientific field”:</span>
@@ -287,6 +288,9 @@ async function showDiscipline(id, runId) {
           </select><span id="idMsg"></span></div>
         <div class="row meta" style="margin-top:4px" title="Papers counted for the legal 50% test (internal electors) and the extensive record (external electors). For a discipline defined by its method (e.g. experimental), count core papers only.">Papers counted as work in the subject (legal tests):
           <select id="lbMode" class="ro"><option value="core">core papers only</option><option value="broad">core + adjacent papers</option></select><span id="lbMsg"></span></div>
+        <details id="subjDet" style="margin-top:6px"><summary class="meta" style="cursor:pointer">Grey-zone APELLA subjects: broader subjects that may contain this discipline (for external electors) <span id="subjCount"></span></summary>
+          <div class="meta" style="margin:4px 0">Subjects of the pool in the same branch but not the same field (formal score 30–59). During ranking the AI is asked once whether each contains this discipline; if it does, external electors with it count as the same scientific field. Confirm or reject the answer here: it applies to everyone with that subject, now and in later rankings.</div>
+          <div id="subjBody"><span class="meta">Loading…</span></div></details>
         <div class="err" id="anErr"></div>
       </div>
     </section>
@@ -378,6 +382,7 @@ async function showDiscipline(id, runId) {
   };
   $("subEditBtn").onclick = () => editSubareas(d, subareas);
   $("rankDet").ontoggle = () => { state.rankOpen = $("rankDet").open; };
+  loadSubjects(d.id);
   $("lbMode").value = d.legal_basis_effective;
   $("lbMode").onchange = async () => {
     try { await api(`/api/disciplines/${d.id}/legal_basis`, { method: "PUT", json: { basis: $("lbMode").value } }); $("lbMsg").textContent = " Saved."; if (state.run) loadRun(state.run.id); }
@@ -550,6 +555,29 @@ function updateEstimate() {
     } catch (err) { $("estimate").textContent = ""; }
   }, 250);
 }
+
+// ---------- grey-zone APELLA subjects ----------
+async function loadSubjects(did) {
+  let r; try { r = await api(`/api/disciplines/${did}/subjects`); } catch (e) { if ($("subjBody")) $("subjBody").innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+  drawSubjects(did, r.subjects);
+}
+function drawSubjects(did, rows) {
+  if (!$("subjBody")) return;
+  const open = rows.filter(x => x.decision == null && x.ai_parent != null).length;
+  $("subjCount").textContent = rows.length ? `(${rows.length}${open ? `, ${open} to confirm` : ""})` : "(none yet)";
+  const yn = v => v == null ? "not asked yet" : v ? "contains it" : "does not contain it";
+  $("subjBody").innerHTML = rows.length ? `<table><thead><tr><th>APELLA subject</th><th>Formal</th><th>AI answer</th><th>Committee ruling</th></tr></thead>
+    ${rows.map(x => `<tr><td><b>${esc(x.subject)}</b><div class="meta">${x.researchers.map(esc).join(", ")}</div></td><td>${x.formal ?? "–"}</td>
+      <td>${yn(x.ai_parent)}${x.ai_reason ? `<div class="meta">${esc(x.ai_reason)}</div>` : ""}</td>
+      <td><select class="ro" data-subj="${esc(x.apella_norm)}"><option value="" ${x.decision == null ? "selected" : ""}>use the AI answer</option><option value="yes" ${x.decision === true ? "selected" : ""}>contains the discipline</option><option value="no" ${x.decision === false ? "selected" : ""}>does not contain it</option></select></td></tr>`).join("")}</table>`
+    : `<span class="meta">No grey-zone subjects yet: they appear as researchers are ranked.</span>`;
+  $("subjBody").querySelectorAll("[data-subj]").forEach(sel => sel.onchange = async () => {
+    try { const r = await api(`/api/disciplines/${did}/subjects`, { method: "PUT", json: { apella_norm: sel.dataset.subj, decision: sel.value === "" ? null : sel.value === "yes" } });
+      drawSubjects(did, r.subjects); if (state.run) loadRun(state.run.id); }
+    catch (e) { alertErr(e); }
+  });
+}
+function alertErr(e) { if ($("subjCount")) $("subjCount").textContent = " " + e.message; }
 
 // ---------- subareas entered by hand ----------
 function editSubareas(d, current) {

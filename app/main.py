@@ -503,6 +503,22 @@ class ElectorTypeIn(BaseModel):
     elector_type: str | None = Field(default=None, pattern="^(internal|external)?$")
 
 
+@app.get("/api/disciplines/{did}/subjects")
+def get_subjects(did: int):
+    return {"subjects": _guard(service.discipline_subjects, did)}
+
+
+class SubjectDecisionIn(BaseModel):
+    apella_norm: str
+    decision: bool | None = None   # True: contains the discipline; False: does not; None: the AI's answer applies
+
+
+@app.put("/api/disciplines/{did}/subjects")
+def put_subject(did: int, body: SubjectDecisionIn):
+    _guard(service.set_subject_decision, did, body.apella_norm, body.decision)
+    return {"subjects": _guard(service.discipline_subjects, did)}
+
+
 class SameFieldIn(BaseModel):
     value: bool | None = None          # None: no override (the formal match decides)
     note: str = Field(default="", max_length=1000)

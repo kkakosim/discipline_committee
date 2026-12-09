@@ -77,7 +77,8 @@ def determine(elector_type: str | None, apella: str | None, discipline_title: st
         reason = f"Internal: the APELLA subject is not identical, but {pct}% of the work is in the subject (50% needed)."
         short = None
     elif path == "external_field":
-        how = {"parent": "the APELLA subject is a broader subject that contains the discipline, so it is in the same scientific field",
+        how = {"parent": "the APELLA subject is a broader subject that contains the discipline (AI suggestion, not yet confirmed by the committee), so it is in the same scientific field",
+               "parent_confirmed": "the committee confirmed the APELLA subject as a broader subject that contains the discipline, so it is in the same scientific field",
                "manual": "the committee set it to the same scientific field" + (f" ({same_field_note})" if same_field_note else ""),
                "work": "the work was judged to be in the same scientific field"}.get(same_field_basis, "it is in the same scientific field")
         reason = (f"External: the APELLA subject is not identical, but {how}, and "
@@ -92,6 +93,8 @@ def determine(elector_type: str | None, apella: str | None, discipline_title: st
         if not same_scientific_field:
             fails.append(("the committee set it to not the same scientific field" + (f" ({same_field_note})" if same_field_note else ""))
                          if same_field_basis == "manual" else
+                         "the committee ruled that the APELLA subject does not contain the discipline"
+                         if same_field_basis == "parent_rejected" else
                          "the subject was not judged to be in the same scientific field" if same_scientific_field is False
                          else "the same-field question was not judged")
         if not extensive:
