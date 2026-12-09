@@ -823,7 +823,7 @@ def test_cut_off_answers_are_retried_and_split(env, monkeypatch):
     papers = [{"id": f"W{i}", "title": f"Paper {i}"} for i in range(100)]
     sizes = []
 
-    def fake_parse(task, system, user, schema, effort="medium"):
+    def fake_parse(task, system, user, schema, effort="medium", model=None):
         batch = json.loads(user.split("<papers>\n")[1].split("\n</papers>")[0])
         sizes.append(len(batch))
         if len(batch) > 50:
@@ -831,7 +831,8 @@ def test_cut_off_answers_are_retried_and_split(env, monkeypatch):
         return llm.InFieldClassification(papers=[llm.PaperVerdict(id=p["id"], verdict="core") for p in batch])
     monkeypatch.setattr(llm, "_parse", fake_parse)
     v = llm.classify_papers("Robot learning", papers)
-    assert len(v) == 100 and sizes == [100, 100, 50, 50]   # retried once, then split in two
+    # each model is asked twice (one retry), then the chunk is split in two
+    assert len(v) == 100 and sizes[-2:] == [50, 50] and sizes[:-2] == [100] * (len(sizes) - 2) and len(sizes) in (4, 6)
 
 
 def test_delete_ranking_keeps_scores(env):
@@ -846,3 +847,23 @@ def test_delete_ranking_keeps_scores(env):
     assert c.get(f"/api/disciplines/{d['id']}").json()["runs"] == []
     run2 = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
     assert run2["ranking"][0]["status"] == "done" and calls_by_kind["judge"] == judges   # reused, no new AI call
+
+
+def test_declined_classification_falls_back_then_leaves_papers_unclassified(env, monkeypatch):
+    calls, seen = env
+    papers = [{"id": f"W{i}", "title": f"Paper {i}"} for i in range(40)]
+    used = []
+    cheap, mid = config.settings.model_for("classify"), config.settings.model_for("judge")
+
+    def fake_parse(task, system, user, schema, effort="medium", model=None):
+        batch = json.loads(user.split("<papers>\n")[1].split("\n</papers>")[0])
+        used.append((model, len(batch)))
+        if any(p["id"] == "W3" for p in batch):          # a "poison" paper nobody classifies
+            raise llm.Declined("declined")
+        if model == cheap and any(p["id"] == "W30" for p in batch):   # the cheap model declines, the mid one copes
+            raise llm.Declined("declined")
+        return llm.InFieldClassification(papers=[llm.PaperVerdict(id=p["id"], verdict="core") for p in batch])
+    monkeypatch.setattr(llm, "_parse", fake_parse)
+    v = llm.classify_papers("Robot learning", papers)
+    assert "W30" in v and "W3" not in v           # W30 via the fallback model; W3's small chunk left out
+    assert 30 <= len(v) < 40 and (mid, 40) in used

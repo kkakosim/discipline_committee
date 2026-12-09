@@ -61,6 +61,10 @@ class CutOff(LLMError):
     """The answer ran past the length limit or did not parse."""
 
 
+class Declined(LLMError):
+    """The model declined the request."""
+
+
 @lru_cache(maxsize=1)
 def _client() -> anthropic.Anthropic:
     # Credentials come from ANTHROPIC_API_KEY (or another SDK credential source).
@@ -69,10 +73,11 @@ def _client() -> anthropic.Anthropic:
     return anthropic.Anthropic(default_headers={"anthropic-workspace-id": ws} if ws else None)
 
 
-def request_params(task: str, system: str, user: str, schema: type[BaseModel], effort: str = "medium") -> dict:
+def request_params(task: str, system: str, user: str, schema: type[BaseModel], effort: str = "medium",
+                   model: str | None = None) -> dict:
     """Messages API parameters asking for a JSON answer that matches schema (used for both direct and batch calls)."""
     return {
-        "model": settings.model_for(task),
+        "model": model or settings.model_for(task),
         "max_tokens": 16000,
         "system": system,
         "messages": [{"role": "user", "content": user}],
@@ -81,8 +86,9 @@ def request_params(task: str, system: str, user: str, schema: type[BaseModel], e
     }
 
 
-def _parse(task: str, system: str, user: str, schema: type[BaseModel], effort: str = "medium") -> BaseModel:
-    params = request_params(task, system, user, schema, effort)
+def _parse(task: str, system: str, user: str, schema: type[BaseModel], effort: str = "medium",
+           model: str | None = None) -> BaseModel:
+    params = request_params(task, system, user, schema, effort, model)
     params["output_config"] = {"effort": effort}
     extra = {}
     if not params["model"].startswith("claude-haiku"):
@@ -106,7 +112,7 @@ def _parse(task: str, system: str, user: str, schema: type[BaseModel], effort: s
         raise LLMError("Could not reach the Claude API") from e
     _log_usage(task, getattr(resp, "model", params["model"]) or params["model"], resp.usage)
     if resp.stop_reason == "refusal":
-        raise LLMError("Claude declined this request")
+        raise Declined(f"Claude declined this request ({task})")
     if resp.stop_reason == "max_tokens" or resp.parsed_output is None:
         raise CutOff(f"Claude's answer was cut off or could not be parsed ({task})")
     return resp.parsed_output
@@ -242,7 +248,8 @@ def judge_match(author: dict, decomposition: FieldDecomposition, per_subarea_wor
 def call(params: dict, task: str, schema: type[BaseModel]) -> BaseModel:
     """Run prepared request parameters directly (not in a batch). An answer that is cut off is asked for once more
     (a long answer is usually a one-off)."""
-    args = (task, params["system"], params["messages"][0]["content"], schema, params["output_config"]["effort"])
+    args = (task, params["system"], params["messages"][0]["content"], schema, params["output_config"]["effort"],
+            params["model"])
     try:
         return _parse(*args)
     except CutOff:
@@ -390,14 +397,19 @@ def merge_verdicts(papers: list[dict], answers: list[InFieldClassification]) -> 
 
 
 def _classify_chunk(field_text: str, papers: list[dict]) -> list[InFieldClassification]:
-    """Classify one chunk; when the answer is cut off (very long or unusual paper data), split the chunk in two."""
-    try:
-        return [call(classify_requests(field_text, papers)[0], "classify", InFieldClassification)]
-    except CutOff:
-        if len(papers) <= 10:
-            raise
-        half = len(papers) // 2
-        return _classify_chunk(field_text, papers[:half]) + _classify_chunk(field_text, papers[half:])
+    """Classify one chunk of papers. If the cheap model declines it or its answer is cut off or empty (it happens
+    with some paper data), the mid-tier model tries the same chunk; if that fails too, the chunk is split in two.
+    Papers that still fail stay unclassified (left out of the article share) instead of failing the researcher."""
+    params = classify_requests(field_text, papers)[0]
+    for model in dict.fromkeys([params["model"], settings.model_for("judge")]):
+        try:
+            return [call({**params, "model": model}, "classify", InFieldClassification)]
+        except (CutOff, Declined):
+            continue
+    if len(papers) <= 10:
+        return []
+    half = len(papers) // 2
+    return _classify_chunk(field_text, papers[:half]) + _classify_chunk(field_text, papers[half:])
 
 
 def classify_papers(field_text: str, papers: list[dict]) -> dict[str, str]:

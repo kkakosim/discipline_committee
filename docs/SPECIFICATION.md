@@ -259,6 +259,14 @@ model) against the discipline title and description. Both are stored in the resu
 `legal_inputs` (`in_field_publications`, `in_field_percent`, `same_scientific_field`,
 `same_field_reason`, `apella_used`).
 
+Classification is sent in chunks of 100 papers. If the cheap model declines a chunk or its answer is cut
+off or empty (seen with some very prolific researchers), each model is asked twice: first the cheap
+model, then the mid-tier (judge) model. If both fail, the chunk is split in two and tried again, down
+to chunks of 10. Papers that still fail are recorded as `unclassified_publications` and left out of
+the shares: `in_field_percent` and the article share use the classified papers as denominator. They
+are never counted as outside, and the researcher is still scored. The page shows "N not classified".
+In overnight batches, a failed chunk is redone directly with the same fallbacks.
+
 ### 7.4 Ranking runs (`service.start_run`, `_run`, `run_report`)
 
 - `start_run` resolves the author list (given IDs or the whole pool), creates a `runs` row and

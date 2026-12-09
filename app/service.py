@@ -176,7 +176,10 @@ def finish_scoring(author: dict, works: list[dict], decomp: llm.FieldDecompositi
         "digest": prep["digest"],
         "legal_inputs": {
             "in_field_publications": len(in_field),
-            "in_field_percent": round(100 * len(in_field) / len(works)),
+            # Papers the classifier could not judge are left out of the shares (not counted as outside).
+            "in_field_percent": round(100 * len(in_field) / (len(verdicts) or len(works))),
+            "classified_publications": len(verdicts),
+            "unclassified_publications": len(works) - len(verdicts),
             "core_publications": core, "adjacent_publications": adjacent,
             "same_scientific_field": judgment.same_scientific_field,
             "same_field_reason": judgment.same_field_reason,
@@ -410,7 +413,7 @@ def subarea_criterion(result: dict, agg: dict | None = None) -> float | None:
 def article_shares(result: dict, agg: dict | None = None) -> dict:
     """Paper counts and the article-share criterion: (core + adjacent_weight × adjacent) / all papers."""
     li = result.get("legal_inputs") or {}
-    n = (result.get("method") or {}).get("papers_considered") or 0
+    n = li.get("classified_publications") or (result.get("method") or {}).get("papers_considered") or 0
     core, adj = li.get("core_publications"), li.get("adjacent_publications") or 0
     a = (agg or default_subagg())["adjacent_weight"]
     if not n or core is None:  # results from before the counts were kept
@@ -753,6 +756,7 @@ def _batch_continue(run_id: int) -> None:
         if info and info["phase"] == "score":
             _wait_batch(run_id, info["batch_id"], "scoring")
             decomp = llm.FieldDecomposition.model_validate(d["decomposition"])
+            field_text = f"{d['title']}\n\n{d['description']}"
             schemas = {}
             for aid, st in info["state"].items():
                 schemas[f"j-{aid}"] = ("judge", llm.MatchJudgment)
@@ -762,12 +766,16 @@ def _batch_continue(run_id: int) -> None:
             for aid, st in info["state"].items():
                 try:
                     judgment = answers.get(f"j-{aid}", llm.LLMError("No answer in the batch"))
-                    parts = [answers.get(f"c-{aid}-{k}", llm.LLMError("No answer in the batch")) for k in range(st["n_classify"])]
-                    for x in (judgment, *parts):
-                        if isinstance(x, Exception):
-                            raise x
+                    if isinstance(judgment, Exception):
+                        raise judgment
                     author, _ = db.get_author(aid)
                     works = db.get_works(aid)
+                    parts = []
+                    for k in range(st["n_classify"]):
+                        x = answers.get(f"c-{aid}-{k}", llm.LLMError("No answer in the batch"))
+                        # A chunk the batch could not classify is done again directly (with the fallbacks).
+                        parts += llm._classify_chunk(field_text, works[k * llm.CLASSIFY_CHUNK:(k + 1) * llm.CLASSIFY_CHUNK]) \
+                            if isinstance(x, Exception) else [x]
                     prep = {**st, "judge": {"model": st["judge_model"]}}
                     result = finish_scoring(author, works, decomp, prep, judgment, llm.merge_verdicts(works, parts))
                     result.update(cache=st["cache"], scored_at=time.time(), works_fingerprint=works_fingerprint(works))
@@ -836,6 +844,7 @@ def run_report(run_id: int) -> dict:
             shares = article_shares(res, agg)
             r["scores"] = combined_scores(fm, subarea_criterion(res, agg), shares["criterion"], weights)
             r["scores"]["subareas_mean"] = res["overall_percent"]
+            r["scores"].update(unclassified_n=((r.get("result") or {}).get("legal_inputs") or {}).get("unclassified_publications") or 0)
             r["scores"].update(articles_core=shares["core"], articles_broad=shares["broad"], core_n=shares["core_n"],
                                adjacent_n=shares["adjacent_n"], papers_n=shares["papers_n"])
     ranking.sort(key=lambda r: (r.get("scores") is None, -((r.get("scores") or {}).get("combined") or 0)))
