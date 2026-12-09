@@ -201,17 +201,70 @@ example with `scp` from your PC), because a backup on the same disk does not sur
 server. To restore: stop the service, copy a backup over `cache.sqlite3`, remove any
 `cache.sqlite3-wal` and `-shm` files, fix ownership, start the service.
 
-## 7. Updating
+## 7. Updating the deployment
+
+Run these as your sudo user (`kkakosim`). Every command uses absolute paths and runs as `matcher`
+where it touches the app, so you never need to `cd` into `/opt/discipline_committee`.
 
 ```bash
 APP=/opt/discipline_committee/app-src
-sudo -u matcher git -C $APP pull
+DATA=/opt/discipline_committee/data/cache.sqlite3
+BK=/opt/discipline_committee/backups
+```
+
+**1. Back up the database first** (always before a risky update, cheap enough to do every time):
+
+```bash
+sudo -u matcher sqlite3 $DATA ".backup '$BK/pre-update-$(date +%F-%H%M).sqlite3'"
+```
+
+**2. Note the commit you are on**, so you can go back to it:
+
+```bash
+sudo -u matcher git -C $APP rev-parse --short HEAD     # write this down, e.g. 878850a
+```
+
+**3. Get the new code and its packages:**
+
+```bash
+sudo -u matcher git -C $APP pull --ff-only
 sudo -u matcher /opt/discipline_committee/venv/bin/pip install -r $APP/requirements.txt
+```
+
+(Until pull request 1 is merged the server tracks `claude/project-thread-uypgk5`; afterwards switch
+once with `sudo -u matcher git -C $APP checkout main` and then pull as above.)
+
+**4. Restart and check** (a restart interrupts a ranking or screening in progress, so pick a quiet moment):
+
+```bash
 sudo systemctl restart discipline-matcher
+systemctl status discipline-matcher --no-pager
+curl -s http://127.0.0.1:8010/api/status | head -c 200; echo
+curl -s -o /dev/null -w '%{http_code}\n' https://matcher.synathena.io/     # expect 200
+sudo journalctl -u discipline-matcher -n 50 --no-pager                      # if anything looks wrong
 ```
 
 Database changes are applied automatically at start-up. A restart interrupts any run in progress;
-start it again from the page.
+start it again from the page. A 502 from the site means the service is not running: check
+`systemctl status` and the journal.
+
+**Rollback** (if the new version fails to start or misbehaves):
+
+```bash
+sudo systemctl stop discipline-matcher
+sudo -u matcher git -C $APP checkout <previous-commit>          # the hash from step 2
+sudo -u matcher /opt/discipline_committee/venv/bin/pip install -r $APP/requirements.txt
+# Only if the new version changed or damaged data: restore the backup from step 1
+sudo -u matcher cp $BK/pre-update-<date-time>.sqlite3 $DATA
+sudo -u matcher rm -f $DATA-wal $DATA-shm
+sudo systemctl start discipline-matcher
+```
+
+After a rollback the checkout is on a detached commit; return to the branch with
+`sudo -u matcher git -C $APP checkout claude/project-thread-uypgk5` (or `main`) once the fix is pushed.
+
+Never edit files inside `$APP` on the server (except `.env`): local changes block `git pull`.
+`.env` is not in git, so updates never touch your keys or password.
 
 ## 8. Letting Claude do the setup
 
