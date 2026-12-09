@@ -504,8 +504,8 @@ def same_field_for(d: dict, aid: str, fm: dict | None, fallback: bool | None,
     return fallback, "work", None
 
 
-NEAR_IDENTITY_MIN = 85
-PARENT_MIN = 30          # below: a different branch, never a parent subject   # formal score of "the same subject in other words"
+NEAR_IDENTITY_MIN = 85   # formal score of "the same subject in other words"
+PARENT_MIN = 30          # below: a different branch, never a parent subject
 IDENTITY_MODES = ("literal", "translation", "near")
 
 
