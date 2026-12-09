@@ -39,6 +39,11 @@ def norm_subject(s: str | None) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+def subject_key(s: str | None) -> str:
+    """Looser key for grouping the same subject written differently (punctuation, "και"/"and" left out)."""
+    return " ".join(w for w in norm_subject(s).split() if w not in ("και", "and", "kai"))
+
+
 def literal_identity(apella: str | None, discipline_title: str) -> bool:
     a = norm_subject(apella)
     return bool(a) and a == norm_subject(discipline_title)

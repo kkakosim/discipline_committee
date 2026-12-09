@@ -429,7 +429,7 @@ def formal_match(d: dict, apella: str | None, compute: bool = True) -> dict | No
 def check_parent(d: dict, apella: str, key: str, norm: str) -> bool | None:
     """Is the subject a broader one that contains the discipline (e.g. "Chemical Engineering")? Such a subject counts as
     the same scientific field for external electors (Kosta, 2026-12-09). Asked only below the same-field score."""
-    ruling = db.subject_rulings(d["id"]).get(norm) or {}
+    ruling = _ruling(db.subject_rulings(d["id"]), apella)
     known = ruling.get("decision") if ruling.get("decision") is not None else ruling.get("ai_parent")
     if known is not None:  # decided by the committee, or already answered for this discipline: no new call
         db.set_formal_parent(d["id"], key, norm, known)
@@ -439,8 +439,13 @@ def check_parent(d: dict, apella: str, key: str, norm: str) -> bool | None:
     except llm.LLMError:
         return None
     db.set_formal_parent(d["id"], key, norm, r.contains_discipline)
-    db.set_subject_ai(d["id"], norm, r.contains_discipline, r.reason)
+    db.set_subject_ai(d["id"], legal.subject_key(apella), r.contains_discipline, r.reason)
     return r.contains_discipline
+
+
+def _ruling(rulings: dict, apella: str | None) -> dict:
+    """The discipline's stored answer for a subject (by the loose key; older rows by the strict one)."""
+    return rulings.get(legal.subject_key(apella)) or rulings.get(legal.norm_subject(apella)) or {}
 
 
 def discipline_subjects(did: int) -> list[dict]:
@@ -453,21 +458,24 @@ def discipline_subjects(did: int) -> list[dict]:
         ap = (a.get("apella_field") or "").strip()
         if not ap:
             continue
-        norm = legal.norm_subject(ap)
-        row = by_norm.setdefault(norm, {"apella_norm": norm, "subject": ap, "researchers": []})
+        sk = legal.subject_key(ap)
+        row = by_norm.setdefault(sk, {"apella_norm": sk, "subject": ap, "researchers": [], "norms": set()})
         row["researchers"].append(a.get("name") or a["id"])
+        row["norms"].add(legal.norm_subject(ap))
     out = []
-    for norm, row in by_norm.items():
-        fm = db.get_formal_match(did, key, norm)
-        ru = rulings.get(norm) or {}
+    for sk, row in by_norm.items():
+        fms = [f for f in (db.get_formal_match(did, key, n) for n in row.pop("norms")) if f]
+        fm = max(fms, key=lambda f: f["score"]) if fms else None
+        ru = _ruling(rulings, row["subject"])
         if not ru and not (fm and PARENT_MIN <= fm["score"] < settings.formal_same_field):
             continue
         if ru.get("ai_parent") is None and fm and fm.get("parent") is not None:  # answered before this list existed
-            db.set_subject_ai(did, norm, fm["parent"], None)
+            db.set_subject_ai(did, sk, fm["parent"], None)
             ru = {**ru, "ai_parent": fm["parent"]}
         out.append({**row, "formal": fm["score"] if fm else None, "ai_parent": ru.get("ai_parent"),
                     "ai_reason": ru.get("ai_reason"), "decision": ru.get("decision")})
-    return sorted(out, key=lambda r: (r["decision"] is not None, -(r["formal"] or 0)))
+    # Open AI "yes" answers first: they change verdicts until the committee confirms or rejects them.
+    return sorted(out, key=lambda r: (r["decision"] is not None, r["ai_parent"] is not True, -(r["formal"] or 0)))
 
 
 def set_subject_decision(did: int, apella_norm: str, decision: bool | None) -> None:
@@ -536,7 +544,7 @@ def same_field_for(d: dict, aid: str, fm: dict | None, fallback: bool | None,
     if fm:
         if fm["score"] >= settings.formal_same_field:
             return True, "formal", None
-        ru = db.subject_rulings(d["id"]).get(legal.norm_subject(fm.get("apella") or "")) if fm.get("apella") else None
+        ru = _ruling(db.subject_rulings(d["id"]), fm.get("apella")) if fm.get("apella") else None
         if ru and ru.get("decision") is not None:
             return ru["decision"], "parent_confirmed" if ru["decision"] else "parent_rejected", None
         if fm.get("parent"):
