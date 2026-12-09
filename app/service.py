@@ -191,7 +191,7 @@ FORMAL_SAME_FIELD = 60
 
 
 def formal_text_key(d: dict) -> str:
-    raw = f"{d['title']}\n{d['description']}\n{settings.model_for('formal')}\n{settings.elector_rules()}"
+    raw = f"v2\n{d['title']}\n{d['description']}\n{settings.model_for('formal')}\n{settings.elector_rules()}"
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
@@ -206,9 +206,11 @@ def formal_match(d: dict, apella: str | None, compute: bool = True) -> dict | No
     hit = db.get_formal_match(d["id"], key, norm)
     if hit or not compute:
         return {**hit, "identity": False} if hit else None
-    m = llm.formal_subject_match(d["title"], d["description"], apella)
-    score = max(0, min(99, m.score))
-    db.save_formal_match(d["id"], key, norm, score, m.reason)
+    subs = [{"name": x["name"], "description": x.get("description", "")}
+            for x in ((d.get("decomposition") or {}).get("subareas") or [])] if d.get("decomposition_key") == d.get("key") else []
+    m = llm.formal_subject_match(d["title"], d["description"], apella, subs)
+    score = llm.formal_score(m)
+    db.save_formal_match(d["id"], key, norm, score, f"{m.reason} [{m.relation.strip().lower()}, core coverage {m.core_coverage}]")
     return {"score": score, "reason": m.reason, "identity": False}
 
 
@@ -224,7 +226,7 @@ def refresh_formal_matches(author_id: str) -> None:
     apella = db.get_apella_field(author_id)
     if apella:
         for d in db.list_disciplines():
-            _executor.submit(formal_match_safe, {**d}, apella)
+            _executor.submit(formal_match_safe, get_discipline(d["id"]), apella)
 
 
 def default_weights() -> dict:

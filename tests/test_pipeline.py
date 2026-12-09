@@ -49,7 +49,7 @@ def fake_claude(requests_seen):
                              "institution_en": "University of Patras" if r["institution"] == "ΠΑΝΕΠΙΣΤΗΜΙΟ ΠΑΤΡΩΝ" else r["institution"],
                              "department_en": ""} for r in rows]}
         elif content.startswith("<discipline_title>"):
-            out = {"score": 70, "reason": "Machine learning overlaps robot learning."}
+            out = {"relation": "same_field", "core_coverage": 42, "reason": "Machine learning overlaps robot learning."}
         elif "<papers>" in content:
             out = {"papers": [{"id": "W1", "verdict": "core"}, {"id": "W2", "verdict": "adjacent"}, {"id": "W999", "verdict": "core"}]}
         elif content.startswith("<title>"):
@@ -171,7 +171,7 @@ def test_discipline_pool_and_ranking(env):
         if a1["scores"]["formal"] is not None:
             break
         time.sleep(0.02)
-    assert a1["scores"]["formal"] == 70 and a1["legal"]["same_scientific_field"] is True
+    assert a1["scores"]["formal"] == 70 and a1["legal"]["same_scientific_field"] is True   # 60 + 24 * 0.42
     formal_call = next(b for b in seen if b["messages"][0]["content"].startswith("<discipline_title>"))
     assert formal_call["model"] == "claude-sonnet-5-5"
     # Another discipline has its own (empty) types.
