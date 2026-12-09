@@ -218,25 +218,28 @@ start it again from the page.
 Two ways. **Recommended: Claude Code on the server with Remote Control.**
 
 **A. Claude Code on the server (recommended).** Claude works directly in a shell on the server,
-and your PC does not need to stay on.
+your PC does not need to stay on, and nothing new is opened: Remote Control connects outwards over
+HTTPS, so no SSH keys for Claude and no extra ports.
 
-1. SSH into the server as your sudo user.
+1. SSH into the server as your own sudo user (`kkakosim`), as usual. Use your user, not `matcher`:
+   `matcher` is a service account without a login shell or sudo, and the setup needs sudo.
 2. Install Claude Code (current instructions: https://code.claude.com/docs/en/setup), e.g.
-   `curl -fsSL https://claude.ai/install.sh | bash`.
-3. Run `claude` once and sign in with your Claude account (it shows a link to open in your browser).
-4. Start a session that stays up after you disconnect:
+   `curl -fsSL https://claude.ai/install.sh | bash`, then open a new shell (or `source ~/.bashrc`).
+3. Start a terminal session that survives disconnecting, and sign in once:
    ```bash
    sudo apt install -y tmux
    tmux new -s claude
    mkdir -p ~/setup && cd ~/setup
+   claude                 # first run: shows a link to sign in with your Claude account; then type /exit
    claude remote-control
    ```
-   Detach with Ctrl-B then D. The server now appears as one of your devices in the Claude app, and
-   you can ask Claude in the project to deploy there.
-5. Claude needs `sudo` for steps 1, 4, 5 and the cron file (step 5 touches only the new nginx file). Either type the sudo password when
-   asked, or allow it for the duration of the setup only.
-6. When the setup is done, stop the session (`tmux attach -t claude`, then Ctrl-C) so Claude has no
-   standing access to the server.
+   Detach with Ctrl-B then D (it keeps running). The server now appears as one of your devices in
+   the Claude app; approve it there when asked, then ask Claude in the project to deploy.
+4. Claude asks before every step that needs `sudo` (steps 1, 4, 5 and the cron file; step 5
+   touches only the new nginx file) and you type the sudo password in the tmux session
+   (`tmux attach -t claude`), or allow passwordless sudo for `kkakosim` only during the setup.
+5. When the setup is done, stop it: `tmux attach -t claude`, Ctrl-C, then `exit`. Claude then has
+   no access to the server until you start `claude remote-control` again.
 
 You still put the secrets into `.env` yourself (step 3) or paste them into the server directly;
 do not send API keys in chat.
