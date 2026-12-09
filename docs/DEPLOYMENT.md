@@ -19,8 +19,8 @@ browser ──HTTPS──> nginx (ports 80/443, certbot certificate) ──> uvi
 
 You need:
 - a server with Ubuntu, a sudo user, nginx and certbot (already there on transp06), port 8010 free;
-- a subdomain for the app (below `matcher.synathena.io`, a placeholder: replace it with the name you
-  choose) whose DNS A record points at the server's IP, like the existing synathena.io sites.
+- the subdomain `matcher.synathena.io`, whose DNS A record points at the server's IP, like the
+  existing synathena.io sites.
   certbot needs it to obtain the HTTPS certificate. Without a domain, see "No domain" at the end.
 
 Nothing below changes the existing nginx sites: the app gets its own file in `sites-available`.
@@ -171,6 +171,16 @@ sudo htpasswd -c /etc/nginx/matcher.htpasswd committee     # asks for a password
 ```
 
 then `sudo nginx -t && sudo systemctl reload nginx`.
+
+**By IP address?** No: `http://<server-ip>` reaches whichever existing site nginx uses as its
+default, and the app itself listens only on 127.0.0.1:8010, which must stay closed. Use the name.
+
+**Testing before DNS works** (certbot needs the DNS record, so do this before the certbot step):
+- SSH tunnel from your PC: `ssh -L 8010:127.0.0.1:8010 kkakosim@<server-ip>`, then open
+  http://127.0.0.1:8010 on your PC. This skips nginx and tests the app and the service.
+- Or test nginx with a hosts-file entry on your PC: add `<server-ip> matcher.synathena.io` to
+  `C:\Windows\System32\drivers\etc\hosts` (edit as administrator) and open
+  http://matcher.synathena.io. Remove the line once the real DNS record exists.
 
 Firewall: ports 80 and 443 are already open for the existing sites, so nothing changes. Check with
 `sudo ufw status` (if ufw is active) that port 8010 is not allowed.
