@@ -44,6 +44,10 @@ class PoolAdd(BaseModel):
     author_id: str = Field(pattern=AUTHOR_ID)
 
 
+class BaselineIn(BaseModel):
+    author_id: str | None = Field(default=None, pattern=AUTHOR_ID)  # None clears the baseline
+
+
 class RunIn(BaseModel):
     author_ids: list[str] | None = None  # None or empty: the whole pool
     force_refresh: bool = False
@@ -112,6 +116,11 @@ def start_run(did: int, body: RunIn):
 @app.get("/api/runs/{run_id}")
 def get_run(run_id: int):
     return _guard(service.run_report, run_id)
+
+
+@app.post("/api/runs/{run_id}/baseline")
+def set_baseline(run_id: int, body: BaselineIn):
+    return _guard(service.set_baseline, run_id, body.author_id)
 
 
 # ---- researchers ----

@@ -64,6 +64,15 @@ CREATE TABLE IF NOT EXISTS results (
 );
 CREATE INDEX IF NOT EXISTS results_lookup ON results (discipline_key, author_id, status);
 CREATE INDEX IF NOT EXISTS results_run ON results (run_id);
+CREATE TABLE IF NOT EXISTS baseline_notes (
+    run_id INTEGER NOT NULL,
+    baseline_author_id TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    justification TEXT,
+    error TEXT,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (run_id, baseline_author_id, author_id)
+);
 """
 
 _init_lock = threading.Lock()
@@ -86,6 +95,10 @@ def connect():
                 conn.execute("ALTER TABLE authors ADD COLUMN in_pool INTEGER NOT NULL DEFAULT 0")
             if "added_at" not in cols:
                 conn.execute("ALTER TABLE authors ADD COLUMN added_at REAL")
+            run_cols = {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
+            for col in ("baseline_author_id TEXT", "baseline_status TEXT", "baseline_error TEXT"):
+                if col.split()[0] not in run_cols:
+                    conn.execute(f"ALTER TABLE runs ADD COLUMN {col}")
             conn.commit()
             _initialized.add(path)
     try:
@@ -290,4 +303,24 @@ def save_result(run_id: int | None, did: int, key: str, author_id: str, result: 
             (run_id, did, key, author_id, "error" if error else "done",
              result.get("overall_percent") if result else None,
              json.dumps(result) if result else None, error, time.time()),
+        )
+
+
+# ---------- baseline justifications ----------
+
+def get_baseline_notes(run_id: int, baseline_author_id: str) -> dict[str, dict]:
+    with connect() as c:
+        rows = c.execute(
+            "SELECT author_id, justification, error FROM baseline_notes WHERE run_id = ? AND baseline_author_id = ?",
+            (run_id, baseline_author_id),
+        ).fetchall()
+    return {r[0]: {"justification": r[1], "error": r[2]} for r in rows}
+
+
+def save_baseline_note(run_id: int, baseline_author_id: str, author_id: str, justification: str | None, error: str | None) -> None:
+    with connect() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO baseline_notes (run_id, baseline_author_id, author_id, justification, error, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (run_id, baseline_author_id, author_id, justification, error, time.time()),
         )

@@ -13,6 +13,8 @@ match a scientific discipline.
   SQLite, re-fetched when older than `CACHE_MAX_AGE_DAYS` (default 30).
 - **Find researchers.** For a discipline, OpenAlex suggests authors with the most recent papers
   matching its subareas; add the ones you want to the pool.
+- **Baseline.** In a finished ranking, pick one researcher as the baseline: everyone scoring at or
+  above them gets a justification of why they are equally or more relevant, without naming them.
 - **Rank.** Score the whole pool, or only selected researchers, against a discipline. Runs work in
   the background with a progress bar; every run is kept in the discipline's history. A researcher
   already scored against the same discipline text and papers is not re-scored (no extra Claude cost)

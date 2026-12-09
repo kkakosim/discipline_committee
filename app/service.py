@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import re
 import threading
 import time
 import traceback
@@ -216,11 +217,113 @@ def run_report(run_id: int) -> dict:
     for r in ranking:
         r["name"] = names.get(r["author_id"], r["author_id"])
     pending = [{"author_id": a, "name": names[a]} for a in run["author_ids"] if a not in done]
+
+    baseline = None
+    bid = run.get("baseline_author_id")
+    base_row = next((r for r in ranking if r["author_id"] == bid and r["status"] == "done"), None) if bid else None
+    if base_row:
+        notes = db.get_baseline_notes(run_id, bid)
+        threshold = base_row["overall_percent"]
+        for r in ranking:
+            r["is_baseline"] = r["author_id"] == bid
+            r["above_baseline"] = (r["status"] == "done" and not r["is_baseline"]
+                                   and r["overall_percent"] >= threshold)
+            if r["above_baseline"] and r["author_id"] in notes:
+                r["baseline_justification"] = notes[r["author_id"]]["justification"]
+                r["baseline_error"] = notes[r["author_id"]]["error"]
+        baseline = {"author_id": bid, "name": base_row["name"], "overall_percent": threshold,
+                    "status": run.get("baseline_status"), "error": run.get("baseline_error")}
     return {**{k: run[k] for k in ("id", "discipline_id", "status", "error", "created_at", "finished_at")},
-            "total": len(run["author_ids"]), "done": len(done), "ranking": ranking, "pending": pending}
+            "total": len(run["author_ids"]), "done": len(done), "ranking": ranking, "pending": pending,
+            "baseline": baseline}
+
+
+# ---------- baseline researcher ----------
+
+BANNED_WORDS = ("baseline", "benchmark", "reference researcher", "reference author")
+
+
+def _identifying_terms(author: dict) -> list[str]:
+    """Words that would identify the baseline researcher in a justification."""
+    terms = set()
+    for name in [author.get("name") or "", *(author.get("alternative_names") or [])]:
+        terms.update(t for t in re.findall(r"[^\W\d_]{3,}", name) if t.lower() not in {"van", "von", "der", "den"})
+    return sorted(terms)
+
+
+def _mentions(text: str, terms: list[str]) -> list[str]:
+    low = text.lower()
+    hits = [t for t in terms if re.search(rf"\b{re.escape(t.lower())}\b", low)]
+    return hits + [w for w in BANNED_WORDS if w in low]
+
+
+def set_baseline(run_id: int, author_id: str | None) -> dict:
+    run = db.get_run(run_id)
+    if run is None:
+        raise NotFound("Run not found")
+    if author_id is None:
+        db.update_run(run_id, baseline_author_id=None, baseline_status=None, baseline_error=None)
+        return run_report(run_id)
+    if not any(r["author_id"] == author_id and r["status"] == "done" for r in run["results"]):
+        raise NotFound("That researcher has no score in this ranking")
+    if run["status"] not in ("done", "interrupted"):
+        raise NotFound("Wait for the ranking to finish before choosing a baseline")
+    db.update_run(run_id, baseline_author_id=author_id, baseline_status="running", baseline_error=None)
+    threading.Thread(target=_write_baseline_notes, args=(run_id, author_id), daemon=True).start()
+    return run_report(run_id)
+
+
+def _write_baseline_notes(run_id: int, baseline_id: str) -> None:
+    try:
+        run = db.get_run(run_id)
+        results = {r["author_id"]: r["result"] for r in run["results"] if r["status"] == "done"}
+        base = results[baseline_id]
+        existing = db.get_baseline_notes(run_id, baseline_id)
+        todo = [aid for aid, r in results.items()
+                if aid != baseline_id and r["overall_percent"] >= base["overall_percent"]
+                and not (existing.get(aid) or {}).get("justification")]
+        d = db.get_discipline(run["discipline_id"]) or {}
+        field_name = ((d.get("decomposition") or {}).get("field_name")) or d.get("title", "")
+        standard = {"overall_percent": base["overall_percent"],
+                    "subareas": [{"name": s["name"], "score": s["combined_score"]} for s in base["subareas"]]}
+        terms = _identifying_terms(base["author"])
+
+        def one(aid: str) -> None:
+            cand = results[aid]
+            payload = {
+                "name": cand["author"].get("name"),
+                "institutions": cand["author"].get("institutions"),
+                "overall_percent": cand["overall_percent"],
+                "assessment": cand["overall_justification"],
+                "subareas": [{"name": s["name"], "score": s["combined_score"], "notes": s["justification"],
+                              "papers": [f"{e['title']} ({e.get('year')})" for e in s["evidence"]]}
+                             for s in cand["subareas"]],
+            }
+            # Never let the baseline's own name terms be rejected when they are also the candidate's.
+            own = set(_identifying_terms(cand["author"]))
+            check = [t for t in terms if t not in own]
+            try:
+                text = llm.relevance_justification(field_name, base["subareas"], payload, standard)
+                if _mentions(text, check):
+                    text = llm.relevance_justification(field_name, base["subareas"], payload, standard)
+                hits = _mentions(text, check)
+                if hits:
+                    db.save_baseline_note(run_id, baseline_id, aid, None,
+                                          "Could not write a justification without referring to the baseline; try again.")
+                else:
+                    db.save_baseline_note(run_id, baseline_id, aid, text, None)
+            except llm.LLMError as e:
+                db.save_baseline_note(run_id, baseline_id, aid, None, str(e))
+
+        list(_executor.map(one, todo))
+        db.update_run(run_id, baseline_status="done")
+    except Exception as e:
+        traceback.print_exc()
+        db.update_run(run_id, baseline_status="failed", baseline_error=str(e))
 
 
 def mark_interrupted_runs() -> None:
     """Runs live in this process; any left unfinished by a restart are marked as such."""
     with db.connect() as c:
         c.execute("UPDATE runs SET status = 'interrupted' WHERE status NOT IN ('done', 'failed', 'interrupted')")
+        c.execute("UPDATE runs SET baseline_status = 'interrupted' WHERE baseline_status = 'running'")

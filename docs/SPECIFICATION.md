@@ -1,5 +1,9 @@
 # Researcher-to-discipline matcher: specification and handoff
 
+> **Keep this document current.** It is the reference for anyone, person or agent, who picks up
+> this project. Amend it in the same commit as any change to behaviour, settings, API, data model
+> or scoring, and record new decisions in §2 and resolved or new issues in §10.
+
 This document describes what the tool does, how it is built, and what is still open, so that
 another developer or agent can continue the work. It describes the code as of branch
 `claude/project-thread-uypgk5` (PR #1). When code and this document disagree, the code wins:
@@ -17,7 +21,10 @@ discipline (for example, to check committee composition or screen candidates). T
 3. collects each researcher's papers (title, abstract, keywords, topics) and **caches** them locally;
 4. has Claude **decompose** a discipline into weighted subareas;
 5. **ranks** the pool (or a chosen subset) against a discipline with a percentage per researcher,
-   per-subarea scores and a short written justification that cites papers.
+   per-subarea scores and a short written justification that cites papers;
+6. optionally takes one ranked researcher as a **baseline**: everyone scoring at or above the
+   baseline gets an extra justification of why they are equally or more relevant to the discipline,
+   written without mentioning the baseline researcher.
 
 Target deployment: run locally for testing, then on an Ubuntu server for a small group of users.
 
@@ -32,6 +39,7 @@ Target deployment: run locally for testing, then on an Ubuntu server for a small
 | "All researchers" | Means the saved researcher pool, not all of OpenAlex. The **Find researchers** feature suggests OpenAlex authors to add. A run can be limited to selected researchers. |
 | Disciplines | Saved with a title and description; editable; subareas are regenerated after an edit. |
 | LLM | Claude, default model `claude-opus-5-5`. |
+| Baseline researcher | The user picks one researcher in a finished ranking. The threshold is that researcher's overall %; every other researcher at or above it gets a relevance justification that must not name or refer to the baseline. (Interpretation of the owner's request "select one of the authors as the basis, i.e. >50% similarity".) |
 
 ## 3. Architecture
 
@@ -122,7 +130,8 @@ All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex o
 | `POST /api/disciplines/{id}/analyze` | | Generates (or returns cached) subareas. |
 | `GET /api/disciplines/{id}/discover` | `since_years` (1-50, default 10), `limit` (1-50, default 25) | Suggested OpenAlex authors with `matching_papers`, `in_pool`. |
 | `POST /api/disciplines/{id}/runs` | `{author_ids?: ["A..."], force_refresh?: bool}` | `{run_id}`. Empty or missing `author_ids` means the whole pool. |
-| `GET /api/runs/{run_id}` | | Status, `total`, `done`, `ranking` (sorted by overall %, errors last), `pending`. |
+| `GET /api/runs/{run_id}` | | Status, `total`, `done`, `ranking` (sorted by overall %, errors last), `pending`, `baseline` (or null). With a baseline, ranking entries carry `is_baseline`, `above_baseline`, and when written `baseline_justification` or `baseline_error`. |
+| `POST /api/runs/{run_id}/baseline` | `{author_id: "A..." \| null}` | Sets the baseline (starts writing justifications in the background) or clears it with `null`. 404 if the run is unfinished or the researcher has no score in it. |
 | `GET /api/authors/search?q=` | name, ORCID iD or OpenAlex ID (min 3 chars) | Up to 10 candidates with `in_pool`. |
 | `GET /api/pool` | | Pool members with `cached_papers`, `works_fetched_at`. |
 | `POST /api/pool` | `{author_id: "A..."}` | Fetches profile and papers, adds to pool. |
@@ -202,7 +211,27 @@ not re-scored (no Claude call) if a successful result exists with the same key, 
 that researcher's papers were last fetched, unless `force_refresh` is set. Editing a discipline,
 changing the model or `AI_WEIGHT`, or re-fetching papers therefore triggers re-scoring.
 
-### 7.6 Discovery (`openalex.discover_authors`, `service.discover`)
+### 7.6 Baseline researcher (`service.set_baseline`, `_write_baseline_notes`, `llm.relevance_justification`)
+
+- Allowed only on a finished (or interrupted) run, for a researcher with a successful result.
+  Stored on the run as `baseline_author_id` with `baseline_status` running / done / failed /
+  interrupted.
+- Threshold = baseline's `overall_percent`. Every other successful result with
+  `overall_percent >= threshold` gets one Claude call (3 in parallel). Already written notes for
+  the same run and baseline are reused.
+- Claude receives: the field name and subareas; the "required standard" as anonymous numbers only
+  (baseline overall % and per-subarea combined scores, no name, institution, papers or text); and
+  the candidate's name, institutions, scores, per-subarea justifications and evidence titles. The
+  prompt asks for 4-6 sentences on why the candidate is equally or more relevant, citing the
+  candidate's own work, never naming or alluding to the reference researcher, and avoiding the
+  words "baseline", "benchmark", "reference".
+- Leak check: the output is searched (whole words, case-insensitive) for the baseline's name parts
+  of 3+ letters from its display name and alternative names, except parts the candidate's own name
+  shares, and for the banned words. On a hit Claude is asked once more; a second hit stores an
+  error instead of the text.
+- Notes are stored in `baseline_notes`; changing the baseline keeps old notes for that baseline.
+
+### 7.7 Discovery (`openalex.discover_authors`, `service.discover`)
 
 For each subarea, one grouped query
 `/works?search=<subarea name>&filter=from_publication_date:<year>-01-01&group_by=authorships.author.id`.
@@ -219,11 +248,12 @@ returned Bengio, Van Gool, Schuller, Watanabe and similar.
 | `works` | (`author_id`, `id`) PK, `work_json` | Normalized papers per author; replaced on each fetch. |
 | `embeddings` | (`work_id`, `model`) PK, `vector_json` | Neural vectors only. `work_id` holds `<work id>:<sha1 of text>` so changed text is re-embedded. |
 | `disciplines` | `id` PK, `title`, `description`, `decomposition_json`, `decomposition_key`, `created_at`, `updated_at` | |
-| `runs` | `id` PK, `discipline_id`, `discipline_key`, `author_ids_json`, `status`, `error`, `created_at`, `finished_at` | |
+| `runs` | `id` PK, `discipline_id`, `discipline_key`, `author_ids_json`, `status`, `error`, `created_at`, `finished_at`, `baseline_author_id`, `baseline_status`, `baseline_error` | Baseline columns are added by migration. |
+| `baseline_notes` | (`run_id`, `baseline_author_id`, `author_id`) PK, `justification`, `error`, `created_at` | Relevance justifications for researchers at or above a baseline. |
 | `results` | `id` PK, `run_id`, `discipline_id`, `discipline_key`, `author_id`, `status` (done/error), `overall_percent`, `result_json`, `error`, `created_at` | Indexed on (`discipline_key`, `author_id`, `status`) and `run_id`. |
 
-Migration: on first connection, missing `authors.in_pool` / `added_at` columns are added (for
-databases created by the first version). An unused `assessments` table from that version may
+Migration: on first connection, missing `authors.in_pool` / `added_at` and `runs.baseline_*`
+columns are added (for databases created by earlier versions). An unused `assessments` table from that version may
 also exist.
 
 A result (`result_json`) has: `author`, `overall_percent`, `overall_justification`,
@@ -237,7 +267,8 @@ papers_considered}`, `cache {source, fetched_at}`.
   replaced by a real `anthropic.Anthropic` client over an `httpx2.MockTransport` (the SDK uses
   `httpx2`, not `httpx`), so the request shape (model, effort, fallbacks, JSON schema) is checked.
 - Covered: discipline CRUD, pool add/remove, whole-pool and subset runs, result reuse, re-scoring
-  after an edit, discovery, input validation, cut-off Claude output, stale-cache fallback when
+  after an edit, baseline justifications (including rejection of text naming the baseline),
+  discovery, input validation, cut-off Claude output, stale-cache fallback when
   OpenAlex is down, migration of an old database.
 - Live check (2026-12-08, owner's PC, "Machine learning" discipline, 6 subareas, 25 s for 3
   researchers): Hinton 81.9%, LeCun 80.3%, Rattan Lal (soil science) 10.4%.
@@ -263,6 +294,11 @@ papers_considered}`, `cache {source, fetched_at}`.
    directly would be a natural next feature.
 8. **Co-authored papers** are stored once per author (fine for scoring, duplicates storage).
 9. **No export** (CSV/PDF) of rankings yet.
+10. **Baseline threshold** is the baseline's exact overall %. A margin (e.g. "within 5 points") or a
+    fixed threshold such as 50% could be offered if the committee prefers.
+11. **Leak check is name-based.** It cannot catch indirect identification (e.g. describing the
+    baseline's famous paper without naming it); Claude never receives the baseline's papers or
+    text, which limits this risk.
 
 ## 11. Deployment notes (Ubuntu, not done yet)
 

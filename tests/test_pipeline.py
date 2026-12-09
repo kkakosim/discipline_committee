@@ -33,14 +33,20 @@ JUDGE = {"subareas": [
 
 
 calls_by_kind = {"decompose": 0, "judge": 0}
+BASELINE_TEXT = ["Strong, sustained work on robot learning that meets the level the committee requires."]
 
 
 def fake_claude(requests_seen):
     def handler(request):
         body = json.loads(request.content)
         requests_seen.append(body)
-        out = DECOMP if "field_description" in body["messages"][0]["content"] else JUDGE
-        calls_by_kind["decompose" if out is DECOMP else "judge"] += 1
+        content = body["messages"][0]["content"]
+        if "justification_input" in content:
+            out = {"justification": BASELINE_TEXT[0]}
+            calls_by_kind["baseline"] = calls_by_kind.get("baseline", 0) + 1
+        else:
+            out = DECOMP if "field_description" in content else JUDGE
+            calls_by_kind["decompose" if out is DECOMP else "judge"] += 1
         return httpx2.Response(200, json={
             "id": "msg_1", "type": "message", "role": "assistant", "model": body["model"],
             "content": [{"type": "text", "text": json.dumps(out)}],
@@ -62,11 +68,11 @@ def env(tmp_path, monkeypatch):
         calls["works"] += 1
         return WORKS
     monkeypatch.setattr(openalex, "fetch_works", fetch_works)
-    calls_by_kind.update(decompose=0, judge=0)
+    calls_by_kind.clear(); calls_by_kind.update(decompose=0, judge=0)
     monkeypatch.setattr(openalex, "discover_authors", lambda queries, since, limit=25: [
         {"id": "A777", "name": "Found Person", "orcid": None, "works_count": 40, "cited_by_count": 9,
          "institutions": ["Lab"], "top_topics": ["Robotics"], "alternative_names": [], "discover_score": 1.0, "matching_papers": 12}])
-    monkeypatch.setattr(openalex, "get_author", lambda aid: {"id": aid, "name": f"Ada {aid}", "orcid": None,
+    monkeypatch.setattr(openalex, "get_author", lambda aid: {"id": aid, "name": {"A1": "Ada Lovelace", "A2": "Ben Okafor", "A3": "Chen Wei"}.get(aid, "Xi Person"), "orcid": None,
         "works_count": 2, "cited_by_count": 60, "institutions": ["Uni"], "top_topics": ["Robotics"], "alternative_names": []})
     seen = []
     llm._client.cache_clear()
@@ -114,6 +120,33 @@ def test_discipline_pool_and_ranking(env):
     assert top["subareas"][0]["similarity_score"] > top["subareas"][1]["similarity_score"]
     assert top["subareas"][0]["evidence"][0]["id"] == "W1"
     assert calls_by_kind == {"decompose": 1, "judge": 2}
+
+    # Baseline: A1. A2 scores the same, so it gets a relevance justification.
+    rid = run["id"]
+    r = c.post(f"/api/runs/{rid}/baseline", json={"author_id": "A1"}).json()
+    for _ in range(200):
+        r = c.get(f"/api/runs/{rid}").json()
+        if r["baseline"]["status"] != "running":
+            break
+        time.sleep(0.02)
+    rows = {x["author_id"]: x for x in r["ranking"]}
+    assert r["baseline"]["name"] == "Ada Lovelace"
+    assert rows["A1"]["is_baseline"] and not rows["A1"]["above_baseline"]
+    assert rows["A2"]["above_baseline"] and rows["A2"]["baseline_justification"] == BASELINE_TEXT[0]
+    # A justification that names the baseline is rejected (after one retry).
+    c.post(f"/api/runs/{rid}/baseline", json={"author_id": None})
+    BASELINE_TEXT[0] = "Like Okafor, this person is relevant."
+    c.post(f"/api/runs/{rid}/baseline", json={"author_id": "A2"})
+    for _ in range(200):
+        r = c.get(f"/api/runs/{rid}").json()
+        if r["baseline"]["status"] != "running":
+            break
+        time.sleep(0.02)
+    a1 = {x["author_id"]: x for x in r["ranking"]}["A1"]
+    assert a1["above_baseline"] and a1.get("baseline_justification") is None and a1["baseline_error"]
+    BASELINE_TEXT[0] = "Strong, sustained work on robot learning that meets the level the committee requires."
+    assert c.post(f"/api/runs/{rid}/baseline", json={"author_id": "A3"}).status_code == 404
+    calls_by_kind.pop("baseline")
     assert seen[0]["model"] == "claude-opus-5-5" and seen[0]["fallbacks"] == "default"
     assert seen[0]["output_config"]["effort"] == "medium"
 

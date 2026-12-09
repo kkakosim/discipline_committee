@@ -47,6 +47,11 @@
   .picklist { max-height:220px; overflow:auto; border:1px solid var(--line); border-radius:7px; padding:6px 10px; margin:4px 0 0 24px; }
   .picklist label { display:flex; gap:8px; padding:3px 0; font-size:14px; }
   .empty { color:var(--muted); padding:8px 0; }
+  .badge { display:inline-block; font-size:11px; font-weight:600; padding:1px 7px; border-radius:999px; margin-left:6px; vertical-align:2px; }
+  .badge.base { background:#2457c5; color:#fff; } .badge.above { background:#e3f4ea; color:var(--ok); }
+  .banner { background:var(--accent-soft); border:1px solid #cddbf7; border-radius:8px; padding:10px 12px; margin:6px 0 12px; font-size:14px; }
+  tr.rel td { border-top:0; padding-top:0; } .rel-box { background:#f3faf6; border-left:3px solid var(--ok); padding:8px 10px; border-radius:4px; font-size:14px; }
+  tr.cut td { border-bottom:2px dashed #9bb3e6; padding:0; height:0; }
   select { font:inherit; padding:4px 6px; border-radius:6px; border:1px solid var(--line); }
 </style>
 </head>
@@ -207,45 +212,61 @@ async function loadRun(runId, wasRunning = false) {
   try { r = await api(`/api/runs/${runId}`); } catch (e) { $("runBody").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   if (state.view !== "disc" || !$("runBody")) return;
   $("runSec").hidden = false; $("runPick").value = String(runId);
-  const running = !["done", "failed", "interrupted"].includes(r.status);
+  const running = !["done", "failed", "interrupted"].includes(r.status) || r.baseline?.status === "running";
   // When a run finishes, redraw the page so the subareas and run list are current.
   if (wasRunning && !running) { showDiscipline(state.disc.id, runId); return; }
   const opt = $("runPick").selectedOptions[0];
   if (opt) opt.textContent = opt.textContent.replace(/· (queued|running|analyzing discipline)/, "· " + r.status);
+  state.run = r;
+  const b = r.baseline;
   const pct = r.total ? Math.round(100 * r.done / r.total) : 0;
   const ok = r.ranking.filter(x => x.status === "done");
   const errs = r.ranking.filter(x => x.status !== "done");
   $("runTitle").textContent = running ? "Ranking in progress" : "Ranking";
   $("runBody").innerHTML = `
-    ${running ? `<div class="meta">${esc(r.status === "analyzing discipline" ? "Breaking the discipline into subareas…" : `Scored ${r.done} of ${r.total} researchers…`)}</div><div class="progress"><div style="width:${pct}%"></div></div>` : ""}
+    ${running && r.status !== "done" ? `<div class="meta">${esc(r.status === "analyzing discipline" ? "Breaking the discipline into subareas…" : `Scored ${r.done} of ${r.total} researchers…`)}</div><div class="progress"><div style="width:${pct}%"></div></div>` : ""}
+    ${b ? `<div class="banner"><b>Baseline: ${esc(b.name)} (${b.overall_percent}%).</b> Researchers at or above this score get a justification of why they are equally or more relevant to the discipline; it does not mention the baseline.
+        ${b.status === "running" ? " <i>Writing justifications…</i>" : ""}${b.status === "failed" ? ` <span class="err">Failed: ${esc(b.error)}</span>` : ""}${b.status === "interrupted" ? ` <span class="err">Interrupted by a restart: choose the baseline again to finish.</span>` : ""}
+        <button class="btn sec small" id="clearBase" style="margin-left:6px">Clear baseline</button></div>`
+      : (!running && ok.length > 1 ? `<div class="meta" style="margin-bottom:8px">Tip: open a researcher and choose <b>Use as baseline</b> to get relevance justifications for everyone who scores at or above them.</div>` : "")}
     ${r.status === "failed" ? `<div class="err">Run failed: ${esc(r.error)}</div>` : ""}
     ${r.status === "interrupted" ? `<div class="err">This run was interrupted by a server restart; ${r.total - r.done} researchers were not scored.</div>` : ""}
     ${ok.length ? `<table>
       <thead><tr><th>#</th><th>Researcher</th><th>Match</th><th>Subareas</th></tr></thead>
-      <tbody>${ok.map((x, i) => rankRow(x, i)).join("")}</tbody></table>` : (running ? "" : `<div class="empty">No results.</div>`)}
+      <tbody>${ok.map((x, i) => rankRow(x, i, !running && r.status === "done") + (b && x.is_baseline ? `<tr class="cut"><td colspan="4"></td></tr>` : "")).join("")}</tbody></table>` : (running ? "" : `<div class="empty">No results.</div>`)}
     ${errs.length ? `<div style="margin-top:10px">${errs.map(x => `<div class="err">${esc(x.name)}: ${esc(x.error)}</div>`).join("")}</div>` : ""}
     ${running && r.pending.length ? `<div class="meta" style="margin-top:8px">Waiting: ${r.pending.map(p => esc(p.name)).join(", ")}</div>` : ""}`;
   $("runBody").querySelectorAll("tr.click").forEach(tr => tr.onclick = () => {
     const id = tr.dataset.id; state.open.has(id) ? state.open.delete(id) : state.open.add(id);
     const det = $("runBody").querySelector(`tr.detail[data-id="${CSS.escape(id)}"]`); det.hidden = !state.open.has(id);
   });
-  if (running) state.pollTimer = setTimeout(() => loadRun(runId, true), 2500);
+  $("runBody").querySelectorAll("button[data-base]").forEach(btn => btn.onclick = async (ev) => {
+    ev.stopPropagation(); btn.disabled = true;
+    try { await api(`/api/runs/${runId}/baseline`, { method: "POST", json: { author_id: btn.dataset.base } }); loadRun(runId, true); }
+    catch (e) { btn.disabled = false; alertInline($("runBody"), e.message); }
+  });
+  if ($("clearBase")) $("clearBase").onclick = async () => { await api(`/api/runs/${runId}/baseline`, { method: "POST", json: { author_id: null } }); loadRun(runId); };
+  if (running) state.pollTimer = setTimeout(() => loadRun(runId, r.status !== "done"), 2500);
 }
 
-function rankRow(x, i) {
+function rankRow(x, i, canBase) {
   const res = x.result, a = res.author;
+  const badge = x.is_baseline ? `<span class="badge base">Baseline</span>` : x.above_baseline ? `<span class="badge above">≥ baseline</span>` : "";
+  const rel = x.above_baseline ? `<tr class="rel"><td></td><td colspan="3"><div class="rel-box">${x.baseline_justification ? `<b>Why relevant:</b> ${esc(x.baseline_justification)}`
+      : x.baseline_error ? `<span class="err">${esc(x.baseline_error)}</span>` : `<span class="meta">Writing justification…</span>`}</div></td></tr>` : "";
   const top = [...res.subareas].sort((p, q) => q.weight - p.weight);
   return `<tr class="click" data-id="${esc(x.author_id)}">
       <td>${i + 1}</td>
-      <td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · click for details</div></td>
+      <td><b>${esc(a.name)}</b>${badge}<div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · click for details</div></td>
       <td><span class="pct" style="color:${color(res.overall_percent)}">${res.overall_percent}%</span><div class="bar"><div style="width:${res.overall_percent}%; background:${color(res.overall_percent)}"></div></div></td>
       <td><div class="minibars">${top.map(s => `<div><div class="lbl"><span>${esc(s.name)}</span><span>${s.combined_score}</span></div><div class="bar" style="margin:0"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div></div>`).join("")}</div></td>
-    </tr>
+    </tr>${rel}
     <tr class="detail" data-id="${esc(x.author_id)}" ${state.open.has(x.author_id) ? "" : "hidden"}><td></td><td colspan="3">
       <p style="margin:0 0 6px">${esc(res.overall_justification)}</p>
       ${res.subareas.map(s => `<div class="sa"><div class="spread"><b>${esc(s.name)}</b><span><b>${s.combined_score}%</b> <span class="meta">Claude ${s.ai_score} · similarity ${s.similarity_score} · weight ${Math.round(s.weight * 100)}%</span></span></div>
         <div>${esc(s.justification)}</div>
         ${s.evidence.length ? `<ul class="ev">${s.evidence.map(e => `<li>${e.doi ? `<a href="${esc(e.doi)}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)} (${esc(e.year)})</li>`).join("")}</ul>` : ""}</div>`).join("")}
+      ${canBase && !x.is_baseline ? `<div style="margin-top:8px"><button class="btn sec small" data-base="${esc(x.author_id)}">Use as baseline</button> <span class="meta">Everyone scoring ${res.overall_percent}% or more gets a relevance justification.</span></div>` : ""}
       <div class="meta" style="margin-top:6px">Score per subarea = ${Math.round(res.method.ai_weight * 100)}% Claude + ${Math.round((1 - res.method.ai_weight) * 100)}% text similarity (${esc(res.method.similarity_backend)}); overall weighted by subarea. Papers ${esc(res.cache?.source || "")} ${fmtDate(res.cache?.fetched_at)}.</div>
     </td></tr>`;
 }
