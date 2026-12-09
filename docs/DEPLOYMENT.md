@@ -3,7 +3,8 @@
 > Keep this guide in step with the app. If you change ports, paths, settings or the service setup,
 > update it in the same change.
 
-This puts the app on a Ubuntu 22.04 or 24.04 server so that colleagues can use it in a browser.
+This puts the app on an Ubuntu server (tested for Ubuntu 26.04 with Python 3.14; 22.04/24.04 work too)
+behind the nginx that already runs there, next to the other sites so that colleagues can use it in a browser.
 Viewing saved disciplines, rankings and expert texts is public. Anything that changes data or spends
 Anthropic/OpenAlex credit (adding or editing researchers and disciplines, searches, rankings, imports,
 expert texts) needs the password in `ADMIN_PASSWORD`. **Never run it on a server without
@@ -12,20 +13,23 @@ expert texts) needs the password in `ADMIN_PASSWORD`. **Never run it on a server
 Shape:
 
 ```
-browser ──HTTPS──> Caddy (ports 80/443, certificate) ──> uvicorn 127.0.0.1:8010 (systemd, ADMIN_PASSWORD for changes)
+browser ──HTTPS──> nginx (ports 80/443, certbot certificate) ──> uvicorn 127.0.0.1:8010 (systemd, ADMIN_PASSWORD for changes)
                                                                      └─ /opt/discipline_committee/data/cache.sqlite3
 ```
 
 You need:
-- a server with Ubuntu, a sudo user, and ports 80 and 443 open;
-- a domain or subdomain (e.g. `matcher.example.org`) whose DNS A record points at the server's IP.
-  Caddy needs it to obtain a free HTTPS certificate. Without a domain, see "No domain" at the end.
+- a server with Ubuntu, a sudo user, nginx and certbot (already there on transp06), port 8010 free;
+- a subdomain for the app (below `matcher.synathena.io`, a placeholder: replace it with the name you
+  choose) whose DNS A record points at the server's IP, like the existing synathena.io sites.
+  certbot needs it to obtain the HTTPS certificate. Without a domain, see "No domain" at the end.
+
+Nothing below changes the existing nginx sites: the app gets its own file in `sites-available`.
 
 ## 1. System packages and a service user
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-venv git sqlite3 debian-keyring debian-archive-keyring apt-transport-https curl
+sudo apt install -y python3 python3-venv git sqlite3
 sudo adduser --system --group --home /opt/discipline_committee matcher
 ```
 
@@ -112,47 +116,64 @@ curl -s http://127.0.0.1:8010/api/status      # should print JSON
 journalctl -u discipline-matcher -f           # logs
 ```
 
-The app listens only on 127.0.0.1, so it is not reachable from outside until Caddy is set up.
+The app listens only on 127.0.0.1, so it is not reachable from outside until nginx is set up.
 
-## 5. Caddy: HTTPS
+## 5. nginx and HTTPS
 
-Install Caddy from its official repository (https://caddyserver.com/docs/install#debian-ubuntu-raspbian):
+Create `/etc/nginx/sites-available/matcher.synathena.io` (with your host name):
 
-```bash
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
-sudo apt update && sudo apt install -y caddy
-```
+```nginx
+server {
+    listen 80;
+    server_name matcher.synathena.io;
 
-Replace `/etc/caddy/Caddyfile` with:
+    client_max_body_size 20m;          # Excel uploads
 
-```
-matcher.example.org {
-    request_body {
-        max_size 20MB
+    location / {
+        proxy_pass http://127.0.0.1:8010;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;       # long requests (estimates, exports)
     }
-    reverse_proxy 127.0.0.1:8010
 }
 ```
 
+Enable it, check the whole nginx configuration and reload (the other sites keep running):
+
 ```bash
-sudo systemctl reload caddy
+sudo ln -s /etc/nginx/sites-available/matcher.synathena.io /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+Then get the certificate. certbot adds the `listen 443 ssl` lines and the HTTP→HTTPS redirect to
+this file only, as it did for the existing sites, and renews it automatically:
+
+```bash
+sudo certbot --nginx -d matcher.synathena.io
 ```
 
 HTTPS matters here: the sign-in cookie is marked Secure behind HTTPS, and the password must not
-travel in clear text. If you'd rather keep even viewing private, add a `basic_auth` block (hash from
-`caddy hash-password`) inside the site block; the app's own password still guards changes.
+travel in clear text. Open `https://matcher.synathena.io`: anyone can view; choose **Sign in to
+edit** to make changes.
 
-Caddy obtains and renews the HTTPS certificate itself. Open `https://matcher.example.org`: anyone can view;
-choose **Sign in to edit** to make changes.
-
-Firewall, if you use ufw:
+If you'd rather keep even viewing private, add nginx basic auth in the `location /` block (the
+app's own password still guards changes):
 
 ```bash
-sudo ufw allow OpenSSH
-sudo ufw allow 80,443/tcp
-sudo ufw enable
+sudo apt install -y apache2-utils
+sudo htpasswd -c /etc/nginx/matcher.htpasswd committee     # asks for a password
 ```
+
+```nginx
+        auth_basic "Discipline matcher";
+        auth_basic_user_file /etc/nginx/matcher.htpasswd;
+```
+
+then `sudo nginx -t && sudo systemctl reload nginx`.
+
+Firewall: ports 80 and 443 are already open for the existing sites, so nothing changes. Check with
+`sudo ufw status` (if ufw is active) that port 8010 is not allowed.
 
 Do not open port 8010.
 
@@ -202,7 +223,7 @@ and your PC does not need to stay on.
    ```
    Detach with Ctrl-B then D. The server now appears as one of your devices in the Claude app, and
    you can ask Claude in the project to deploy there.
-5. Claude needs `sudo` for steps 1, 4, 5 and the cron file. Either type the sudo password when
+5. Claude needs `sudo` for steps 1, 4, 5 and the cron file (step 5 touches only the new nginx file). Either type the sudo password when
    asked, or allow it for the duration of the setup only.
 6. When the setup is done, stop the session (`tmux attach -t claude`, then Ctrl-C) so Claude has no
    standing access to the server.
@@ -219,7 +240,7 @@ so you would need passwordless sudo for that user during the setup.
 
 ## No domain
 
-Without a domain Caddy cannot get a public certificate. Options: get a free subdomain (e.g. from a
-dynamic-DNS provider) and use it above; or keep the app private and reach it through an SSH tunnel
-from each PC (`ssh -L 8010:127.0.0.1:8010 user@server`, then open http://127.0.0.1:8010), with no
-Caddy at all. The tunnel is the most secure option for a small committee.
+Without a domain certbot cannot get a public certificate. Options: add a subdomain under a domain
+you already use (as for the synathena.io sites); or keep the app private and reach it through an SSH
+tunnel from each PC (`ssh -L 8010:127.0.0.1:8010 user@server`, then open http://127.0.0.1:8010), with
+no nginx site at all. The tunnel is the most secure option for a small committee.
