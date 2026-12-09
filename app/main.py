@@ -110,7 +110,9 @@ class ImportAdd(BaseModel):
 
 class RunIn(BaseModel):
     author_ids: list[str] | None = None  # None or empty: the whole pool
-    force_refresh: bool = False
+    refetch_papers: bool = False   # fetch papers from OpenAlex again (costs OpenAlex credit)
+    rescore: bool = False          # run Claude again even if a valid result exists
+    force_refresh: bool = False    # older clients: both of the above
 
 
 @app.get("/")
@@ -187,7 +189,23 @@ def start_run(did: int, body: RunIn):
     ids = [a for a in (body.author_ids or []) if a]
     if any(not a.startswith("A") or not a[1:].isdigit() for a in ids):
         raise HTTPException(422, "Invalid researcher id")
-    return {"run_id": _guard(service.start_run, did, ids or None, body.force_refresh)}
+    return {"run_id": _guard(service.start_run, did, ids or None, body.refetch_papers or body.force_refresh,
+                             body.rescore or body.force_refresh)}
+
+
+@app.get("/api/runs/{run_id}/export.xlsx")
+def export_run(run_id: int):
+    from urllib.parse import quote
+    data, name = _guard(service.export_run_xlsx, run_id)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=ranking-{run_id}.xlsx; filename*=UTF-8''{quote(name)}"})
+
+
+@app.post("/api/disciplines/{did}/runs/estimate")
+def estimate_run(did: int, body: RunIn):
+    ids = [a for a in (body.author_ids or []) if a]
+    return _guard(service.estimate_run, did, ids or None, body.refetch_papers or body.force_refresh,
+                  body.rescore or body.force_refresh)
 
 
 @app.get("/api/runs/{run_id}")
@@ -205,7 +223,7 @@ def set_baseline(run_id: int, body: BaselineIn):
 @app.get("/api/disciplines/{did}/experts")
 def list_experts(did: int):
     d = _guard(service.get_discipline, did)
-    rows = db.list_experts(did)
+    rows = experts.annotate(d, db.list_experts(did))
     for e in rows:
         e["legal"] = experts.legal_for(e, d)
     return {"results": rows}
@@ -215,6 +233,12 @@ def list_experts(did: int):
 def add_expert(did: int, body: ExpertAdd):
     _guard(experts.mark, did, body.author_id)
     return {"ok": True}
+
+
+@app.post("/api/disciplines/{did}/experts/generate")
+def generate_expert_texts(did: int):
+    """Write the Greek texts of all experts that need one, in one go."""
+    return {"queued": _guard(experts.generate_pending, did)}
 
 
 @app.post("/api/disciplines/{did}/experts/{author_id}/regenerate")

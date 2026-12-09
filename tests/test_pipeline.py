@@ -268,6 +268,9 @@ def test_subject_matter_experts(env):
     assert c.put("/api/authors/A1/apella", json={"apella_field": "Ρομποτική"}).status_code == 200
     assert c.get("/api/pool").json()["results"][0]["apella_field"] == "Ρομποτική"
     assert c.post(f"/api/disciplines/{d['id']}/experts", json={"author_id": "A1"}).status_code == 200
+    e = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"][0]
+    assert e["status"] == "pending" and e["needs_text"]
+    assert c.post(f"/api/disciplines/{d['id']}/experts/generate").json()["queued"] == 1
     for _ in range(200):
         e = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"][0]
         if e["status"] not in ("queued", "running"):
@@ -280,6 +283,12 @@ def test_subject_matter_experts(env):
     assert e["stats"]["total_publications"] == 2 and e["stats"]["since_year"] == 2019
     assert e["heading_name"] == "Lovelace Ada" and e["apella_field"] == "Ρομποτική"
     assert any(r["reference"].startswith("Lovelace A., Hopper G., Deep reinforcement") for r in e["indicative"])
+    # A changed APELLA subject makes the text outdated; Generate texts then rewrites it (not if edited by hand).
+    assert not e["outdated"]
+    c.put("/api/authors/A1/apella", json={"apella_field": "Ρομποτική Μάθηση"})
+    e = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"][0]
+    assert e["outdated"] and e["needs_text"]
+    c.put("/api/authors/A1/apella", json={"apella_field": "Ρομποτική"})
     # Hand edits are kept and flagged.
     c.put(f"/api/disciplines/{d['id']}/experts/A1", json={"justification": "Νέο κείμενο."})
     e = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"][0]
@@ -380,7 +389,16 @@ def test_bulk_import_flow(env, monkeypatch):
         if ex and ex[0]["status"] not in ("queued", "running"):
             break
         time.sleep(0.02)
-    assert [e["author_id"] for e in ex] == ["A10"]
+    assert [e["author_id"] for e in ex] == ["A10"] and ex[0]["status"] == "pending" and ex[0]["needs_text"]
+    assert not any(b["messages"][0]["content"].startswith("<input>") for b in seen)   # no text until asked
+    assert c.post(f"/api/disciplines/{d['id']}/experts/generate").json()["queued"] == 1
+    for _ in range(200):
+        ex = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"]
+        if ex[0]["status"] not in ("queued", "running"):
+            break
+        time.sleep(0.02)
+    assert ex[0]["status"] == "done" and not ex[0]["needs_text"]
+    assert db.elector_types(d["id"]) == {"A10": "external"}
     spell = next(b for b in seen if b["messages"][0]["content"].startswith("<rows>"))
     assert spell["model"] == "claude-haiku-5-5" and "fallbacks" not in spell
     classify = next(b for b in seen if "<papers>" in b["messages"][0]["content"])
@@ -497,3 +515,35 @@ def test_password_protects_changes_not_viewing(env, monkeypatch):
     assert c.post("/api/pool", json={"author_id": "A1"}).status_code == 200
     monkeypatch.setenv("ADMIN_PASSWORD", "changed")   # a new password signs everyone out
     assert c.post("/api/pool", json={"author_id": "A2"}).status_code == 401
+
+
+def test_refetch_rescore_estimate_and_export(env):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    for aid in ("A1", "A2"):
+        c.post("/api/pool", json={"author_id": aid})
+    est = c.post(f"/api/disciplines/{d['id']}/runs/estimate", json={}).json()
+    assert est["to_score"] == 2 and est["reused"] == 0 and est["paper_fetches"] == 0 and est["decomposition_needed"]
+    assert est["claude_usd"] > 0
+    run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+    judges = calls_by_kind["judge"]
+    est = c.post(f"/api/disciplines/{d['id']}/runs/estimate", json={}).json()
+    assert est["to_score"] == 0 and est["reused"] == 2 and est["claude_usd"] == 0
+    # Re-fetching papers that turn out identical reuses the scores (no new Claude calls).
+    works_before = calls["works"]
+    wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={"refetch_papers": True}).json()["run_id"])
+    assert calls["works"] == works_before + 2 and calls_by_kind["judge"] == judges
+    # Re-score runs Claude again without fetching papers.
+    r3 = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={"rescore": True}).json()["run_id"])
+    assert calls["works"] == works_before + 2 and calls_by_kind["judge"] == judges + 2
+    row = r3["ranking"][0]["result"]
+    assert row["scored_at"] and row["cache"]["fetched_at"] and row["works_fingerprint"]
+    assert c.post(f"/api/disciplines/{d['id']}/runs/estimate", json={"rescore": True}).json()["to_score"] == 2
+    # Excel export of the ranking.
+    x = c.get(f"/api/runs/{r3['id']}/export.xlsx")
+    assert x.status_code == 200 and x.content[:2] == b"PK"
+    import openpyxl, io
+    ws = openpyxl.load_workbook(io.BytesIO(x.content)).active
+    assert ws["A4"].value == "#" and ws["I4"].value == "Combined" and ws["B5"].value in ("Ada Lovelace", "Ben Okafor")

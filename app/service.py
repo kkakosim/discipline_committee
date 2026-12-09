@@ -171,16 +171,36 @@ def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition
     }
 
 
-def assess_one(d: dict, decomp: llm.FieldDecomposition, author_id: str, force_refresh: bool) -> tuple[dict, bool]:
-    """Score one researcher, reusing an earlier result for the same discipline text and papers."""
-    author, works, cache = load_author_works(author_id, force_refresh)
-    if not force_refresh:
-        prev = db.find_result(d["key"], author_id, not_before=cache["fetched_at"] or 0)
-        if prev:
+def works_fingerprint(works: list[dict]) -> str:
+    return hashlib.sha1("\n".join(sorted(w["id"] for w in works)).encode()).hexdigest()[:16]
+
+
+def previous_result_valid(prev: dict | None, works: list[dict], fetched_at: float | None) -> bool:
+    """A stored result still holds if the discipline text is unchanged (same key, checked by the lookup) and
+    the papers are the same: same set of paper ids, or, for results made before ids were recorded,
+    scored after the last fetch."""
+    if not prev:
+        return False
+    if prev.get("works_fingerprint"):
+        return prev["works_fingerprint"] == works_fingerprint(works)
+    return (prev.get("scored_at") or 0) >= (fetched_at or 0)
+
+
+def assess_one(d: dict, decomp: llm.FieldDecomposition, author_id: str, refetch: bool = False,
+               rescore: bool = False) -> tuple[dict, bool]:
+    """Score one researcher. refetch: get the papers from OpenAlex again; rescore: run Claude again. By default
+    an earlier result is reused while the discipline text and the researcher's papers are unchanged."""
+    author, works, cache = load_author_works(author_id, refetch)
+    if not rescore:
+        prev = db.find_result(d["key"], author_id)
+        if previous_result_valid(prev, works, cache["fetched_at"]):
+            prev["cache"] = cache  # the paper fetch date may be newer than the scoring
             formal_match_safe(d, db.get_apella_field(author_id))  # cheap, cached; may be new for this subject
             return prev, True
     result = score_author(author, works, decomp, f"{d['title']}\n\n{d['description']}")
     result["cache"] = cache
+    result["scored_at"] = time.time()
+    result["works_fingerprint"] = works_fingerprint(works)
     formal_match_safe(d, db.get_apella_field(author_id))
     return result, False
 
@@ -259,22 +279,66 @@ def combined_scores(formal: dict | None, subareas: float | None, articles: float
             "formal_missing": formal is None}
 
 
+# ---------- cost estimate before a ranking ----------
+
+# Rough per-call token sizes, from the prompts (see llm.py); prices per million tokens (input, output).
+PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
+OPENALEX_LIST_CALL = 0.0001   # USD per list request (200 works per page)
+
+
+def _price(task: str, tokens_in: int, tokens_out: int) -> float:
+    pin, pout = PRICES.get(settings.model_for(task), PRICES["claude-opus-5-5"])
+    return (tokens_in * pin + tokens_out * pout) / 1e6
+
+
+def estimate_run(did: int, author_ids: list[str] | None, refetch: bool = False, rescore: bool = False) -> dict:
+    """What a ranking would do and roughly cost, without calling anything external."""
+    d = get_discipline(did)
+    ids = author_ids if author_ids else db.pool_ids()
+    n_sub = len((d.get("decomposition") or {}).get("subareas") or []) if d["decomposition_current"] else 5
+    to_score, reused, fetches, cost, oa_calls = [], [], 0, 0.0, 0
+    for aid in ids:
+        author, fetched_at = db.get_author(aid)
+        works = db.get_works(aid) if author else []
+        stale = refetch or fetched_at is None or (time.time() - fetched_at) / 86400 > settings.cache_max_age_days
+        if stale:
+            fetches += 1
+            n = (author or {}).get("works_count") or len(works) or 100
+            oa_calls += 1 + -(-min(n, settings.max_works_per_author) // 200)
+        prev = None if rescore else db.find_result(d["key"], aid)
+        # After a refetch the papers may change; count it as reused only if nothing would be fetched.
+        if not stale and previous_result_valid(prev, works, fetched_at):
+            reused.append(aid)
+            continue
+        to_score.append(aid)
+        n_works = len(works) or (author or {}).get("works_count") or 100
+        cost += _price("judge", 1500 + int(n_sub * TOP_K_FOR_JUDGE * 380 * 0.7), 400 + n_sub * 250)  # papers sent once (~0.7)
+        cost += _price("classify", n_works * 170, n_works * 14)
+        cost += _price("formal", 1200, 150)
+    if not d["decomposition_current"]:
+        cost += _price("decompose", 1500, 1200)
+    return {"researchers": len(ids), "to_score": len(to_score), "reused": len(reused), "paper_fetches": fetches,
+            "openalex_requests": oa_calls, "openalex_usd": round(oa_calls * OPENALEX_LIST_CALL, 4),
+            "claude_usd": round(cost, 2), "decomposition_needed": not d["decomposition_current"],
+            "note": "Rough estimate from typical prompt sizes; refetched papers can turn reused results into new scorings."}
+
+
 # ---------- ranking runs ----------
 
 _executor = ThreadPoolExecutor(max_workers=PARALLEL_ASSESSMENTS)
 
 
-def start_run(did: int, author_ids: list[str] | None, force_refresh: bool = False) -> int:
+def start_run(did: int, author_ids: list[str] | None, refetch: bool = False, rescore: bool = False) -> int:
     d = get_discipline(did)
     ids = author_ids if author_ids else db.pool_ids()
     if not ids:
         raise NotFound("No researchers to rank: add some to the pool first.")
     run_id = db.create_run(did, ids)
-    threading.Thread(target=_run, args=(run_id, d, ids, force_refresh), daemon=True).start()
+    threading.Thread(target=_run, args=(run_id, d, ids, refetch, rescore), daemon=True).start()
     return run_id
 
 
-def _run(run_id: int, d: dict, ids: list[str], force_refresh: bool) -> None:
+def _run(run_id: int, d: dict, ids: list[str], refetch: bool, rescore: bool) -> None:
     try:
         db.update_run(run_id, status="analyzing discipline")
         decomp = ensure_decomposition(d)
@@ -282,7 +346,7 @@ def _run(run_id: int, d: dict, ids: list[str], force_refresh: bool) -> None:
 
         def one(aid: str) -> None:
             try:
-                result, _ = assess_one(d, decomp, aid, force_refresh)
+                result, _ = assess_one(d, decomp, aid, refetch, rescore)
                 db.save_result(run_id, d["id"], d["key"], aid, result, None)
             except (openalex.OpenAlexError, llm.LLMError, NotFound) as e:
                 db.save_result(run_id, d["id"], d["key"], aid, None, str(e))
@@ -449,3 +513,49 @@ def mark_interrupted_runs() -> None:
     with db.connect() as c:
         c.execute("UPDATE runs SET status = 'interrupted' WHERE status NOT IN ('done', 'failed', 'interrupted')")
         c.execute("UPDATE runs SET baseline_status = 'interrupted' WHERE baseline_status = 'running'")
+
+
+# ---------- Excel export of a ranking ----------
+
+def export_run_xlsx(run_id: int) -> tuple[bytes, str]:
+    """The ranking with the three criteria, the combined score (discipline's balance) and the legal path."""
+    import io
+    import datetime as dt
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+
+    rep = run_report(run_id)
+    d = get_discipline(rep["discipline_id"])
+    w = discipline_weights(d)
+    experts = {e["author_id"] for e in db.list_experts(d["id"])}
+    day = lambda t: dt.datetime.fromtimestamp(t).strftime("%Y-%m-%d") if t else ""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Ranking"
+    ws.append([f"{d['title']}: ranking of {dt.datetime.fromtimestamp(rep['created_at']).strftime('%Y-%m-%d %H:%M')}"])
+    ws.append([f"Combined = {round(100 * w['formal'])}% formal title + {round(100 * w['subareas'])}% subarea analysis + "
+               f"{round(100 * w['articles'])}% article share (missing criteria left out)"])
+    ws.append([])
+    head = ["#", "Researcher", "Institution", "ORCID", "OpenAlex ID", "APELLA subject", "Internal/External", "Expert",
+            "Combined", "Formal title", "Subarea analysis", "Article share", "Formal title reason",
+            "Legal path", "Legal path (Greek)", "Papers in discipline", "Papers fetched", "Scored"]
+    ws.append(head)
+    for c in ws[4]:
+        c.font = Font(bold=True)
+    ws["A1"].font = Font(bold=True, size=13)
+    rows = [r for r in rep["ranking"] if r["status"] == "done"]
+    for i, r in enumerate(rows, 1):
+        res, sc, lg = r["result"], r.get("scores") or {}, r.get("legal") or {}
+        a = res["author"]
+        ws.append([i, a.get("name"), "; ".join(a.get("institutions") or []), a.get("orcid") or "", r["author_id"],
+                   db.get_apella_field(r["author_id"]) or "", {"internal": "Internal", "external": "External"}.get(r.get("elector_type"), ""),
+                   "Yes" if r["author_id"] in experts else "", sc.get("combined"), sc.get("formal"), sc.get("subareas"),
+                   sc.get("articles"), sc.get("formal_reason") or "", lg.get("label", ""), lg.get("label_el", ""),
+                   lg.get("in_field_publications"), day((res.get("cache") or {}).get("fetched_at")), day(res.get("scored_at"))])
+    for col, width in zip("ABCDEFGHIJKLMNOPQR", (4, 28, 30, 20, 13, 34, 12, 8, 10, 10, 10, 10, 50, 40, 40, 10, 12, 12)):
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = "C5"
+    buf = io.BytesIO()
+    wb.save(buf)
+    name = re.sub(r"[^\w\- ]+", "", d["title"])[:60].strip() or "ranking"
+    return buf.getvalue(), f"{name} - ranking {run_id}.xlsx"

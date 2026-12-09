@@ -111,7 +111,7 @@ def generate(did: int, author_id: str) -> None:
             if w not in picked:
                 picked.append(w)
         picked.sort(key=lambda w: w.get("year") or 0)
-        db.upsert_expert(did, author_id, status="done", error=None, stats_json=stats,
+        db.upsert_expert(did, author_id, status="done", error=None, stats_json=stats, inputs_key=inputs_key(d, author_id),
                          heading_name=text.heading_name.strip(), heading_institution=text.heading_institution.strip(),
                          justification=text.justification.strip(),
                          indicative_json=[{"id": w["id"], "doi": w.get("doi"), "reference": reference(w)} for w in picked],
@@ -139,13 +139,40 @@ def legal_for(e: dict, d: dict) -> dict | None:
     return out
 
 
+def inputs_key(d: dict, author_id: str) -> str:
+    """What the Greek text depends on besides the papers: discipline text, APELLA subject, elector type,
+    counting basis. A text written from other inputs is shown as outdated."""
+    import hashlib
+    raw = "\n".join([d["key"], db.get_apella_field(author_id) or "", db.get_elector_type(d["id"], author_id) or "",
+                      service.settings.legal_share_basis])
+    return hashlib.sha1(raw.encode()).hexdigest()[:16]
+
+
 def mark(did: int, author_id: str) -> None:
+    """Mark as expert. The Greek text is not written now: it waits for generate_pending (one button for all)."""
     service.get_discipline(did)
     author, _ = db.get_author(author_id)
     if author is None:
         service.add_to_pool(author_id)
-    db.upsert_expert(did, author_id, status="queued", error=None)
-    service._executor.submit(generate, did, author_id)
+    db.upsert_expert(did, author_id, status="pending", error=None)
+
+
+def annotate(d: dict, rows: list[dict]) -> list[dict]:
+    """Add `outdated` (a written text whose inputs changed since) and `needs_text`."""
+    for e in rows:
+        e["outdated"] = e["status"] == "done" and bool(e.get("inputs_key")) and e["inputs_key"] != inputs_key(d, e["author_id"])
+        e["needs_text"] = e["status"] in ("pending", "error") or (e["outdated"] and not e["edited"])
+    return rows
+
+
+def generate_pending(did: int) -> int:
+    """Queue every expert without a current text: new, failed, or outdated and not edited by hand."""
+    d = service.get_discipline(did)
+    todo = [e["author_id"] for e in annotate(d, db.list_experts(did)) if e["needs_text"]]
+    for aid in todo:
+        db.upsert_expert(did, aid, status="queued", error=None)
+        service._executor.submit(generate, did, aid)
+    return len(todo)
 
 
 def regenerate(did: int, author_id: str) -> None:

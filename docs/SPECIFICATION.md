@@ -319,7 +319,11 @@ stats with `apella_used`. A justification is always written for a marked expert,
 criteria are not met (the path badge then says so).
 
 Marking happens in the discipline's researcher listing (an **Expert** tick on each row, next to
-the Internal / External selector); the
+the Internal / External selector). Ticking does **not** call Claude: the record is `pending`. One
+**Generate texts (N pending)** button (`POST /api/disciplines/{did}/experts/generate`) queues all
+experts that need a text: pending, failed, or *outdated* (the stored `inputs_key`, a hash of the
+discipline key, APELLA subject, elector type and counting basis, differs from the current one) and
+not edited by hand. Hand-edited outdated texts are flagged and kept until **Regenerate**; the
 expert's Greek text, statistics, APELLA field and legal path show in that row's details. Marked
 experts that are not in the selected ranking are listed after it ("not scored in this ranking").
 
@@ -479,6 +483,28 @@ recomputes the combined scores and the order instantly in the browser with no AI
 it is stored for the discipline (signed-in users; viewers can explore without saving). **Reset to
 default** returns to the `.env` balance. The baseline (§7.6) still compares the subarea analysis
 score; its cut line shows only when sorting by subareas.
+
+### 7.15 Ranking options, cost estimate, export
+
+- **Re-fetch papers** and **Re-score all** are separate options, both off by default. Default
+  behaviour: papers come from the cache unless older than `CACHE_MAX_AGE_DAYS`; a stored result is
+  reused while the discipline key is unchanged and the researcher's papers are the same set
+  (`works_fingerprint`, sha1 of the sorted paper ids; results made before this compare times
+  instead). So a re-fetch that brings no new papers costs no Claude calls.
+- Each row shows when the papers were fetched and when the researcher was scored (`scored_at`).
+- **Estimate** (`POST /api/disciplines/{did}/runs/estimate`, same body as a run, no external calls):
+  how many researchers would be scored or reused, paper fetches and OpenAlex requests, and a rough
+  Claude cost from typical prompt sizes (`service.PRICES`, per-task models). Shown live under the
+  Rank button.
+- **Re-weighting** never calls Claude: the browser recomputes the combined score from the three
+  stored criteria; the server only stores the weights. The three weights can also be typed (the
+  typed one is kept, the other two share the rest in their current proportion).
+- **Excel export** (`GET /api/runs/{id}/export.xlsx`, public like the page): rank, name,
+  institution, ORCID, OpenAlex ID, APELLA subject, type, expert, combined, the three criteria, the
+  formal-title reason, legal path (English and Greek), papers in the discipline, fetch and scoring
+  dates, with the balance used in the header.
+- The judge receives each paper once (subareas list their most similar paper ids), about a third
+  less input than sending papers per subarea.
 
 ## 8. Data model (SQLite)
 

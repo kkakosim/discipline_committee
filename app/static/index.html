@@ -267,16 +267,19 @@ async function showDiscipline(id, runId) {
       </div>
       <div class="row">
         <button class="btn" id="runBtn" ${state.pool.length ? "" : "disabled"}>Rank</button>
-        <label class="meta" style="display:flex; gap:6px; align-items:center"><input type="checkbox" id="refresh"> Re-fetch papers and re-score even if cached</label>
+        <label class="meta" style="display:flex; gap:6px; align-items:center" title="Get the papers from OpenAlex again (costs OpenAlex credit). Papers older than the cache limit are refreshed anyway."><input type="checkbox" id="refetch"> Re-fetch papers</label>
+        <label class="meta" style="display:flex; gap:6px; align-items:center" title="Run Claude again even when a stored result is still valid"><input type="checkbox" id="rescore"> Re-score all</label>
       </div>
+      <div class="meta" id="estimate" style="margin-top:6px"></div>
+      <div class="meta">By default only researchers who are new, whose papers changed or whose discipline text changed are scored; the rest reuse their stored result.</div>
       ${state.pool.length ? "" : `<p class="meta">The pool is empty. Add researchers in <a href="#" id="toPool">Researcher pool</a> or with <b>Find researchers</b> below.</p>`}
       <div class="err" id="runErr"></div>
     </section>
 
     <section id="runSec" hidden>
       <div class="spread">
-        <div><h4 id="runTitle">Ranking</h4><div class="meta ed">Tick <b>Expert</b> on a researcher to mark them as a subject matter expert of this discipline; a Greek justification following the committee template is written for each, and shown when you open the researcher.</div></div>
-        <div class="row"><button class="btn sec small" id="docxBtn" style="white-space:nowrap" hidden>Download experts (Word)</button>
+        <div><h4 id="runTitle">Ranking</h4><div class="meta ed">Tick <b>Expert</b> to mark a subject matter expert of this discipline, and set Internal / External. <b>Generate texts</b> then writes the Greek justifications (committee template) for all new or changed experts in one go; open a researcher to read and edit it.</div></div>
+        <div class="row"><button class="btn small ed" id="genBtn" hidden></button><button class="btn sec small" id="xlsxBtn" style="white-space:nowrap" hidden>Download ranking (Excel)</button><button class="btn sec small" id="docxBtn" style="white-space:nowrap" hidden>Download experts (Word)</button>
         <select id="runPick" ${d.runs.length ? "" : "hidden"}>${d.runs.map(r => `<option value="${r.id}">${fmtDate(r.created_at)} · ${r.total} researchers · ${esc(r.status)}${r.discipline_key && r.discipline_key !== d.key ? " · older text" : ""}</option>`).join("")}</select></div>
       </div>
       <div class="balance">
@@ -284,6 +287,7 @@ async function showDiscipline(id, runId) {
         <div><b>Combined score balance</b>
           <div class="meta">Drag the point toward a corner to give that criterion more weight; the three weights always add up to 100%. The formal title (APELLA subject) is the primary legal criterion.</div>
           <div id="wNums" style="margin:6px 0"></div>
+          <div class="row wtyped">${["formal", "subareas", "articles"].map(k => `<label class="meta">${TRI_LABEL[k]} <input type="number" min="0" max="100" step="1" data-w="${k}" style="width:58px"> %</label>`).join("")}</div>
           <div class="row"><button class="btn sec small" id="wReset">Reset to default</button><span class="meta" id="wSaved"></span></div></div>
       </div>
       ${listControls("rank", "By score", true, true, true)}
@@ -311,6 +315,10 @@ async function showDiscipline(id, runId) {
   document.querySelectorAll("input[name=scope]").forEach(r => r.onchange = () => $("pickWrap").hidden = !document.querySelector("input[name=scope][value=some]").checked);
   bindListControls("pick", () => $("pick"));
   $("runBtn").onclick = startRun;
+  ["refetch", "rescore"].forEach(id => $(id).onchange = updateEstimate);
+  document.querySelectorAll("input[name=scope]").forEach(r => r.addEventListener("change", updateEstimate));
+  $("pick").addEventListener("change", updateEstimate);
+  updateEstimate();
   $("runPick").onchange = () => loadRun(+$("runPick").value);
   $("discBtn").onclick = discover;
   $("docxBtn").onclick = () => { window.location.href = `/api/disciplines/${d.id}/experts/export.docx`; };
@@ -332,6 +340,7 @@ async function loadExperts() {
   if (state.view !== "disc" || state.disc.id !== did || !$("runBody")) return;
   state.experts = Object.fromEntries(list.map((e, i) => [e.author_id, { ...e, order: i }]));
   $("docxBtn").hidden = !list.some(e => e.status === "done");
+  updateGenerateButton(list);
   renderListing();
   if (list.some(e => e.status === "queued" || e.status === "running")) expTimer = setTimeout(loadExperts, 3000);
 }
@@ -347,6 +356,8 @@ function expertPanel(e) {
       <div class="row"><button class="btn sec small ed" data-act="regen" ${busy ? "disabled" : ""}>Regenerate</button></div></div>
     <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" class="ro" data-apella value="${esc(e.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small ed" data-act="apella">Save</button></div>
     ${busy ? `<div class="meta">Counting papers in the discipline and writing the Greek justification…</div>` : ""}
+    ${e.status === "pending" ? `<div class="meta">The Greek text is not written yet: use <b>Generate texts</b> above (one run for all new experts).</div>` : ""}
+    ${e.outdated ? `<div class="meta warn">Written before the APELLA subject, type or discipline text changed${e.edited ? "; edited by hand, so Generate texts keeps it: use Regenerate to replace it" : ""}.</div>` : ""}
     ${e.status === "error" ? `<div class="err">${esc(e.error)}</div>` : ""}
     ${e.status === "done" ? `${legalDetail(e.legal)}
       <textarea class="ro" data-text>${esc(e.justification)}</textarea>
@@ -355,9 +366,23 @@ function expertPanel(e) {
   </div>`;
 }
 
+function updateGenerateButton(list) {
+  const n = list.filter(e => e.needs_text).length, busy = list.some(e => e.status === "queued" || e.status === "running");
+  const b = $("genBtn"); if (!b) return;
+  b.hidden = !n && !busy;
+  b.disabled = busy || !n;
+  b.textContent = busy ? "Writing Greek texts…" : `Generate texts (${n} pending)`;
+  b.title = "Writes the Greek justification for experts that are new, failed, or whose APELLA subject, type or discipline text changed (texts edited by hand are kept)";
+  b.onclick = async () => {
+    b.disabled = true;
+    try { await api(`/api/disciplines/${state.disc.id}/experts/generate`, { method: "POST" }); loadExperts(); }
+    catch (e) { b.disabled = false; alertInline($("runSec"), e.message); }
+  };
+}
+
 function expertChip(e) {
   if (!e) return "";
-  const st = e.status === "done" ? "" : e.status === "error" ? " · error" : " · writing…";
+  const st = e.status === "done" ? (e.outdated ? " · text outdated" : "") : e.status === "pending" ? " · text pending" : e.status === "error" ? " · error" : " · writing…";
   return `<span class="badge above">Expert${st}</span>`;
 }
 
@@ -391,6 +416,24 @@ function bindExpertCards(did) {
   });
 }
 
+let estTimer = null;
+function updateEstimate() {
+  clearTimeout(estTimer);
+  estTimer = setTimeout(async () => {
+    if (!state.canEdit || !$("estimate")) return;
+    const some = document.querySelector("input[name=scope]:checked").value === "some";
+    const ids = some ? [...document.querySelectorAll("#pick input:checked")].map(i => i.value) : null;
+    if (some && !ids.length) { $("estimate").textContent = ""; return; }
+    try {
+      const e = await api(`/api/disciplines/${state.disc.id}/runs/estimate`, { method: "POST", json: { author_ids: ids, refetch_papers: $("refetch").checked, rescore: $("rescore").checked } });
+      const money = v => v < 0.01 ? "under $0.01" : "about $" + v.toFixed(2);
+      $("estimate").innerHTML = `<b>Estimate:</b> ${e.to_score} of ${e.researchers} researchers scored by Claude (${money(e.claude_usd)}), ${e.reused} reused at no cost` +
+        (e.paper_fetches ? `; ${e.paper_fetches} paper fetches from OpenAlex (${e.openalex_requests} requests, ${money(e.openalex_usd)})` : "; no paper fetches") +
+        (e.decomposition_needed ? "; the discipline's subareas are generated first" : "") + `. <span title="${esc(e.note)}">Rough figure.</span>`;
+    } catch (err) { $("estimate").textContent = ""; }
+  }, 250);
+}
+
 async function startRun() {
   $("runErr").textContent = "";
   const some = document.querySelector("input[name=scope]:checked").value === "some";
@@ -398,7 +441,7 @@ async function startRun() {
   if (some && !ids.length) { $("runErr").textContent = "Select at least one researcher."; return; }
   try {
     $("runBtn").disabled = true;
-    const { run_id } = await api(`/api/disciplines/${state.disc.id}/runs`, { method: "POST", json: { author_ids: ids, force_refresh: $("refresh").checked } });
+    const { run_id } = await api(`/api/disciplines/${state.disc.id}/runs`, { method: "POST", json: { author_ids: ids, refetch_papers: $("refetch").checked, rescore: $("rescore").checked } });
     showDiscipline(state.disc.id, run_id);
   } catch (e) { $("runErr").textContent = e.message; $("runBtn").disabled = false; }
 }
@@ -429,6 +472,8 @@ function renderListing() {
   const r = state.run, running = !!state.running, experts = state.experts || {};
   const runId = r?.id;
   $("runSec").hidden = !r && !Object.keys(experts).length;
+  $("xlsxBtn").hidden = !r || !r.ranking.some(x => x.status === "done");
+  $("xlsxBtn").onclick = () => { window.location.href = `/api/runs/${runId}/export.xlsx`; };
   const b = r?.baseline;
   const pct = r?.total ? Math.round(100 * r.done / r.total) : 0;
   const ok = r ? r.ranking.filter(x => x.status === "done") : [];
@@ -509,6 +554,20 @@ function drawTriangle() {
     <text x="${P("articles")[0]}" y="175" text-anchor="end" font-size="10" fill="#333">${TRI_LABEL.articles}</text>
     <circle cx="${x}" cy="${y}" r="7" fill="#2457c5" stroke="#fff" stroke-width="2"/>`;
   $("wNums").innerHTML = ["formal", "subareas", "articles"].map(k => `${TRI_LABEL[k]} <b>${Math.round(100 * w[k])}%</b>`).join(" · ");
+  document.querySelectorAll("input[data-w]").forEach(inp => {
+    if (document.activeElement !== inp) inp.value = Math.round(100 * w[inp.dataset.w]);
+    inp.onchange = () => {
+      // The typed value is kept; the other two share the rest in their current proportion.
+      const k = inp.dataset.w, v = Math.max(0, Math.min(100, Math.round(+inp.value || 0))) / 100;
+      const others = ["formal", "subareas", "articles"].filter(o => o !== k);
+      const rest = others.reduce((a, o) => a + state.weights[o], 0);
+      const nw = { [k]: v };
+      others.forEach(o => nw[o] = rest > 0 ? (1 - v) * state.weights[o] / rest : (1 - v) / 2);
+      const r = x => Math.round(100 * x) / 100;
+      nw[others[0]] = r(nw[others[0]]); nw[k] = r(v); nw[others[1]] = Math.round(100 * (1 - nw[k] - nw[others[0]])) / 100;
+      inp.blur(); setWeights(nw); saveWeights();
+    };
+  });
   const isDef = state.weightsDefault && ["formal", "subareas", "articles"].every(k => Math.abs(w[k] - state.weightsDefault[k]) < 0.005);
   $("wReset").disabled = isDef;
   const pt = ev => { const r = svg.getBoundingClientRect(); return [(ev.clientX - r.left) * 200 / r.width, (ev.clientY - r.top) * 180 / r.height]; };
@@ -534,6 +593,8 @@ function saveWeights() {
   }, 300);
 }
 
+function fmtDay(t) { return t ? new Date(t * 1000).toLocaleDateString() : "–"; }
+
 function scoreCell(sc, fallback) {
   const c = sc?.combined ?? fallback;
   const v = n => n == null ? "–" : Math.round(n);
@@ -550,7 +611,7 @@ function rankRow(x, i, canBase, cut) {
   const top = [...res.subareas].sort((p, q) => q.weight - p.weight);
   return `<tbody ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], p.past_institutions || [], p.apella_field, p.register ? [p.register.institution, p.register.department] : [], ex?.heading_name], i, !!ex, x.elector_type, x.scores)}><tr class="click" data-id="${esc(x.author_id)}">
       <td>${i + 1}</td>
-      <td><b>${esc(a.name)}</b>${badge}${expertChip(ex)}${legalBadge(x.legal)}<div class="rowctl">${expertToggle(x.author_id)}${electorSelect(x.author_id, x.elector_type)}</div><div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · click for details</div></td>
+      <td><b>${esc(a.name)}</b>${badge}${expertChip(ex)}${legalBadge(x.legal)}<div class="rowctl">${expertToggle(x.author_id)}${electorSelect(x.author_id, x.elector_type)}</div><div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · fetched ${fmtDay(res.cache?.fetched_at)} · scored ${fmtDay(res.scored_at)} · click for details</div></td>
       <td>${scoreCell(x.scores, res.overall_percent)}</td>
       <td><div class="minibars">${top.map(s => `<div><div class="lbl"><span>${esc(s.name)}</span><span>${s.combined_score}</span></div><div class="bar" style="margin:0"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div></div>`).join("")}</div></td>
     </tr>${rel}

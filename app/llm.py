@@ -111,7 +111,8 @@ university discipline committee. Score each subarea from 0 to 100:
 - 40-69: some relevant or adjacent work
 - 10-39: marginal or indirect overlap
 - 0-9: no evidence
-Base scores only on the papers provided. Name the subareas exactly as given. In each justification (2-3 sentences)
+Base scores only on the papers provided (listed once under "papers"; each subarea names its most similar ones by id,
+and you may use any listed paper as evidence). Name the subareas exactly as given. In each justification (2-3 sentences)
 refer to concrete papers, and list the ids of the papers you relied on in evidence_work_ids. The overall_justification
 is 3-5 sentences on the fit to the field as a whole, including notable gaps.
 Also decide same_scientific_field: whether the researcher's formal subject (apella_field, the subject of their post as
@@ -139,11 +140,15 @@ def judge_match(author: dict, decomposition: FieldDecomposition, per_subarea_wor
                        "apella_field": apella_field or None},
         "publication_profile": profile_summary,
         "field": decomposition.field_name,
+        # Each paper is sent once; subareas refer to their most similar papers by id (papers often recur
+        # across subareas, so this cuts the input roughly by a third).
+        "papers": list({w["id"]: _paper_line(w) for s in decomposition.subareas
+                        for w in per_subarea_works.get(s.name, [])}.values()),
         "subareas": [
             {
                 "name": s.name,
                 "description": s.description,
-                "most_similar_papers": [_paper_line(w) for w in per_subarea_works.get(s.name, [])],
+                "most_similar_paper_ids": [w["id"] for w in per_subarea_works.get(s.name, [])],
             }
             for s in decomposition.subareas
         ],

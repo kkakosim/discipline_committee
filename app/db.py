@@ -67,7 +67,7 @@ CREATE INDEX IF NOT EXISTS results_run ON results (run_id);
 CREATE TABLE IF NOT EXISTS discipline_experts (
     discipline_id INTEGER NOT NULL,
     author_id TEXT NOT NULL,
-    status TEXT NOT NULL,              -- queued | running | done | error
+    status TEXT NOT NULL,              -- pending | queued | running | done | error
     error TEXT,
     stats_json TEXT,
     heading_name TEXT,
@@ -165,6 +165,9 @@ def connect():
             for col in ("greek_summary_json TEXT", "greek_summary_key TEXT", "weights_json TEXT"):
                 if col.split()[0] not in d_cols:
                     conn.execute(f"ALTER TABLE disciplines ADD COLUMN {col}")
+            e_cols = {r[1] for r in conn.execute("PRAGMA table_info(discipline_experts)")}
+            if "inputs_key" not in e_cols:  # what the Greek text was written from; differs -> outdated
+                conn.execute("ALTER TABLE discipline_experts ADD COLUMN inputs_key TEXT")
             run_cols = {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
             for col in ("baseline_author_id TEXT", "baseline_status TEXT", "baseline_error TEXT"):
                 if col.split()[0] not in run_cols:
@@ -413,16 +416,19 @@ def list_runs(did: int, limit: int = 10) -> list[dict]:
              "total": len(json.loads(r[4])), "discipline_key": r[5], "done": r[6]} for r in rows]
 
 
-def find_result(discipline_key: str, author_id: str, not_before: float) -> dict | None:
-    """A previous successful assessment for this discipline version and researcher,
-    made after the researcher's papers were last fetched."""
+def find_result(discipline_key: str, author_id: str) -> dict | None:
+    """The latest successful assessment for this discipline version and researcher (with its row time)."""
     with connect() as c:
         row = c.execute(
-            "SELECT result_json FROM results WHERE discipline_key = ? AND author_id = ? AND status = 'done' "
-            "AND created_at >= ? ORDER BY id DESC LIMIT 1",
-            (discipline_key, author_id, not_before),
+            "SELECT result_json, created_at FROM results WHERE discipline_key = ? AND author_id = ? AND status = 'done' "
+            "ORDER BY id DESC LIMIT 1",
+            (discipline_key, author_id),
         ).fetchone()
-    return json.loads(row[0]) if row else None
+    if not row:
+        return None
+    res = json.loads(row[0])
+    res.setdefault("scored_at", row[1])
+    return res
 
 
 def save_result(run_id: int | None, did: int, key: str, author_id: str, result: dict | None, error: str | None) -> None:
