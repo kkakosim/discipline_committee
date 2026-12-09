@@ -571,6 +571,64 @@ def start_run(did: int, author_ids: list[str] | None, refetch: bool = False, res
     return run_id
 
 
+RUN_FINISHED = ("done", "failed", "interrupted")
+
+
+def _extendable_run(run_id: int) -> tuple[dict, dict]:
+    run = db.get_run(run_id)
+    if run is None:
+        raise NotFound("Ranking not found")
+    if run["status"] not in RUN_FINISHED:
+        raise NotFound("This ranking is still running: wait until it ends.")
+    d = get_discipline(run["discipline_id"])
+    if run.get("discipline_key") and run["discipline_key"] != d["key"]:
+        raise NotFound("The discipline text changed since this ranking: start a new ranking instead.")
+    return run, d
+
+
+def add_to_run(run_id: int, author_ids: list[str], refetch: bool = False, rescore: bool = False) -> int:
+    """Score researchers into an existing ranking (replacing their rows there) instead of starting a new one."""
+    run, d = _extendable_run(run_id)
+    ids = list(dict.fromkeys(author_ids))
+    if not ids:
+        raise NotFound("No researchers to add.")
+    context = {r["author_id"]: r["result"] for r in run["results"]
+               if r["status"] == "done" and r["result"] and r["author_id"] not in ids}
+    db.delete_run_results(run_id, ids)
+    db.update_run(run_id, status="queued", error=None, finished_at=None,
+                  author_ids_json=json.dumps(run["author_ids"] + [a for a in ids if a not in run["author_ids"]]))
+    threading.Thread(target=_run, args=(run_id, d, ids, refetch, rescore, context), daemon=True).start()
+    return run_id
+
+
+def failed_in_run(run: dict) -> list[str]:
+    """Researchers of a ranking that failed or were never scored (e.g. after a restart)."""
+    ok = {r["author_id"] for r in run["results"] if r["status"] == "done"}
+    return [a for a in run["author_ids"] if a not in ok]
+
+
+def retry_failed(run_id: int) -> int:
+    run, _ = _extendable_run(run_id)
+    ids = failed_in_run(run)
+    if not ids:
+        raise NotFound("Nothing to retry: every researcher of this ranking was scored.")
+    return add_to_run(run_id, ids)
+
+
+def merge_runs(into: int, other: int) -> None:
+    if into == other:
+        raise NotFound("Choose a different ranking to merge.")
+    a, d = _extendable_run(into)
+    b = db.get_run(other)
+    if b is None or b["discipline_id"] != a["discipline_id"]:
+        raise NotFound("That ranking is not of this discipline.")
+    if b["status"] not in RUN_FINISHED:
+        raise NotFound("That ranking is still running.")
+    if b.get("discipline_key") != a.get("discipline_key"):
+        raise NotFound("The two rankings used different versions of the discipline text: they can't be merged.")
+    db.merge_run(into, other)
+
+
 def _save_error(run_id: int, d: dict, aid: str, e: Exception) -> None:
     if isinstance(e, (openalex.OpenAlexError, llm.LLMError, NotFound)):
         db.save_result(run_id, d["id"], d["key"], aid, None, str(e))
@@ -579,7 +637,9 @@ def _save_error(run_id: int, d: dict, aid: str, e: Exception) -> None:
         db.save_result(run_id, d["id"], d["key"], aid, None, f"Unexpected error: {e}")
 
 
-def _run(run_id: int, d: dict, ids: list[str], refetch: bool, rescore: bool) -> None:
+def _run(run_id: int, d: dict, ids: list[str], refetch: bool, rescore: bool, context: dict | None = None) -> None:
+    """context: results already in the ranking (when researchers are added to it), so that the second check
+    picks the top of the whole ranking; only the researchers scored now are reviewed."""
     try:
         db.update_run(run_id, status="analyzing discipline")
         decomp = ensure_decomposition(d)
@@ -596,7 +656,7 @@ def _run(run_id: int, d: dict, ids: list[str], refetch: bool, rescore: bool) -> 
                 _save_error(run_id, d, aid, e)
 
         list(_executor.map(one, ids))
-        picks = select_for_review(d, results)
+        picks = {a: why for a, why in select_for_review(d, {**(context or {}), **results}).items() if a in results}
         if picks:
             db.update_run(run_id, status=f"reviewing {len(picks)}")
             model = settings.model_for("review")
@@ -787,7 +847,7 @@ def run_report(run_id: int) -> dict:
                 r["baseline_error"] = notes[r["author_id"]]["error"]
         baseline = {"author_id": bid, "name": base_row["name"], "overall_percent": threshold,
                     "status": run.get("baseline_status"), "error": run.get("baseline_error")}
-    return {**{k: run[k] for k in ("id", "discipline_id", "status", "error", "created_at", "finished_at")},
+    return {**{k: run[k] for k in ("id", "discipline_id", "discipline_key", "status", "error", "created_at", "finished_at")},
             "total": len(run["author_ids"]), "done": len(done), "ranking": ranking, "pending": pending,
             "baseline": baseline}
 

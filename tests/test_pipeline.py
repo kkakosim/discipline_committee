@@ -777,3 +777,42 @@ def test_settings_page(env, monkeypatch):
 def screening_settings():
     from app import screening
     return screening.settings
+
+
+def test_retry_failed_and_merge_into_one_ranking(env, monkeypatch):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    for aid in ("A1", "A2", "A3"):
+        c.post("/api/pool", json={"author_id": aid})
+    real = service.assess_one
+    fail = {"A3"}
+
+    def flaky(d_, decomp, aid, *a, **k):
+        if aid in fail:
+            raise llm.LLMError("rate limit")
+        return real(d_, decomp, aid, *a, **k)
+    monkeypatch.setattr(service, "assess_one", flaky)
+    run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+    assert run["done"] == 3 and sum(r["status"] == "done" for r in run["ranking"]) == 2
+    # Retry fills the gap in the same ranking.
+    fail.clear()
+    assert c.post(f"/api/runs/{run['id']}/retry").json()["run_id"] == run["id"]
+    run = wait_run(c, run["id"])
+    assert run["total"] == 3 and sorted(r["author_id"] for r in run["ranking"] if r["status"] == "done") == ["A1", "A2", "A3"]
+    assert len(run["ranking"]) == 3
+    assert c.post(f"/api/runs/{run['id']}/retry").status_code == 404   # nothing left
+    # A separate ranking of one researcher can be merged into the big one.
+    c.post("/api/pool", json={"author_id": "A4"})
+    small = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={"author_ids": ["A4", "A1"]}).json()["run_id"])
+    assert c.post(f"/api/runs/{run['id']}/merge", json={"other_run": small["id"]}).status_code == 200
+    merged = c.get(f"/api/runs/{run['id']}").json()
+    assert merged["total"] == 4 and sorted(r["author_id"] for r in merged["ranking"]) == ["A1", "A2", "A3", "A4"]
+    assert c.get(f"/api/runs/{small['id']}").status_code == 404
+    # Or add researchers straight into the ranking shown.
+    c.post("/api/pool", json={"author_id": "A5"})
+    assert c.post(f"/api/disciplines/{d['id']}/runs", json={"author_ids": ["A5"], "into_run": run["id"]}).json()["run_id"] == run["id"]
+    run = wait_run(c, run["id"])
+    assert run["total"] == 5 and len(run["ranking"]) == 5
+    assert [r["id"] for r in c.get(f"/api/disciplines/{d['id']}").json()["runs"]] == [run["id"]]

@@ -487,6 +487,27 @@ def update_result(run_id: int, author_id: str, result: dict) -> None:
                   (result.get("overall_percent"), json.dumps(result), run_id, author_id))
 
 
+def delete_run_results(run_id: int, author_ids: list[str]) -> None:
+    """Forget a ranking's rows for these researchers (before they are scored into it again)."""
+    with connect() as c:
+        c.executemany("DELETE FROM results WHERE run_id = ? AND author_id = ?", [(run_id, a) for a in author_ids])
+
+
+def merge_run(into: int, other: int) -> None:
+    """Move the results of ranking `other` into ranking `into` (replacing its rows for those researchers),
+    add its researchers to `into`, and delete `other`."""
+    with connect() as c:
+        ids_into = json.loads(c.execute("SELECT author_ids_json FROM runs WHERE id = ?", (into,)).fetchone()[0])
+        ids_other = json.loads(c.execute("SELECT author_ids_json FROM runs WHERE id = ?", (other,)).fetchone()[0])
+        moved = [r[0] for r in c.execute("SELECT DISTINCT author_id FROM results WHERE run_id = ?", (other,))]
+        c.executemany("DELETE FROM results WHERE run_id = ? AND author_id = ?", [(into, a) for a in moved])
+        c.execute("UPDATE results SET run_id = ? WHERE run_id = ?", (into, other))
+        c.execute("DELETE FROM baseline_notes WHERE run_id = ?", (other,))
+        c.execute("UPDATE runs SET author_ids_json = ? WHERE id = ?",
+                  (json.dumps(ids_into + [a for a in ids_other if a not in ids_into]), into))
+        c.execute("DELETE FROM runs WHERE id = ?", (other,))
+
+
 # ---------- settings changed on the Settings page (override .env) ----------
 
 def get_app_settings() -> dict:

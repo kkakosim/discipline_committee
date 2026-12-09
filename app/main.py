@@ -117,6 +117,11 @@ class RunIn(BaseModel):
     force_refresh: bool = False    # older clients: both of the above
     scope: str | None = None       # "last_run": the researchers of the discipline's latest ranking
     batch: bool = False            # send Claude requests as one batch: half price, results within 24 h (usually 1 h)
+    into_run: int | None = None    # add the researchers to this ranking instead of starting a new one
+
+
+class MergeIn(BaseModel):
+    other_run: int
 
 
 @app.get("/")
@@ -225,6 +230,11 @@ def start_run(did: int, body: RunIn):
     ids = [a for a in (body.author_ids or []) if a]
     if any(not a.startswith("A") or not a[1:].isdigit() for a in ids):
         raise HTTPException(422, "Invalid researcher id")
+    if body.into_run:
+        if not ids:
+            raise HTTPException(422, "Select the researchers to add to the ranking")
+        return {"run_id": _guard(service.add_to_run, body.into_run, ids, body.refetch_papers or body.force_refresh,
+                                 body.rescore or body.force_refresh)}
     return {"run_id": _guard(service.start_run, did, ids or None, body.refetch_papers or body.force_refresh,
                              body.rescore or body.force_refresh, body.batch, body.scope)}
 
@@ -280,6 +290,17 @@ def change_shortlist(did: int, body: ShortlistChange):
 @app.get("/api/runs/{run_id}")
 def get_run(run_id: int):
     return _guard(service.run_report, run_id)
+
+
+@app.post("/api/runs/{run_id}/retry")
+def retry_run(run_id: int):
+    return {"run_id": _guard(service.retry_failed, run_id)}
+
+
+@app.post("/api/runs/{run_id}/merge")
+def merge_run(run_id: int, body: MergeIn):
+    _guard(service.merge_runs, run_id, body.other_run)
+    return {"run_id": run_id}
 
 
 @app.post("/api/runs/{run_id}/baseline")

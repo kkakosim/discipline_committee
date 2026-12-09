@@ -291,7 +291,7 @@ async function showDiscipline(id, runId) {
           : `<label><input type="radio" name="scope" value="all" ${poolTooBig ? "disabled" : "checked"}> All researchers in the pool (${state.pool.length})${poolTooBig ? ` <span class="meta">— screen the pool first (more than ${scr.required_above})</span>` : ""}</label>`}
         ${d.runs.length ? `<label><input type="radio" name="scope" value="last"> The researchers of the latest ranking (${d.runs[0].total})</label>` : ""}
         <label><input type="radio" name="scope" value="some" ${poolTooBig ? "checked" : ""}> Only selected researchers</label>
-        <div id="pickWrap" ${poolTooBig ? "" : "hidden"}>${listControls("pick", "In the order added")}
+        <div id="pickWrap" ${poolTooBig ? "" : "hidden"}>${d.runs.length ? `<label class="meta" style="margin-left:24px" title="The researchers ticked are scored into the ranking selected under Researchers (their earlier rows there are replaced), so the ranking stays one list."><input type="checkbox" id="intoRun"> Add them to the ranking shown below instead of starting a new one</label>` : ""}${listControls("pick", "In the order added")}
         <div class="row" style="margin:4px 0 0 24px"><button class="btn sec small" id="pickAll">Tick all shown</button><button class="btn sec small" id="pickNone">Untick all</button>${sl ? `<button class="btn sec small" id="pickSl">Tick the shortlist</button>` : ""}<button class="btn sec small" id="pickToSl">Add ticked to the shortlist</button><span class="meta" id="pickMsg"></span></div>
         <div class="picklist" id="pick">${state.pool.map((a, i) => `<label ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.apella_field], i)}><input type="checkbox" value="${esc(a.id)}"> ${esc(a.name)} <span class="meta">${esc(a.institutions[0] || "")}</span></label>`).join("") || `<div class="meta">The pool is empty.</div>`}</div></div>
       </div>
@@ -501,7 +501,7 @@ function updateEstimate() {
     const ids = some ? [...document.querySelectorAll("#pick input:checked")].map(i => i.value) : null;
     if (!sc || some && !ids.length) { $("estimate").textContent = ""; return; }
     try {
-      const e = await api(`/api/disciplines/${state.disc.id}/runs/estimate`, { method: "POST", json: { author_ids: ids, scope: sc === "last" ? "last_run" : null, refetch_papers: $("refetch").checked, rescore: $("rescore").checked, batch: $("batch").checked } });
+      const e = await api(`/api/disciplines/${state.disc.id}/runs/estimate`, { method: "POST", json: { author_ids: ids, into_run: some && $("intoRun")?.checked ? state.run?.id || null : null, scope: sc === "last" ? "last_run" : null, refetch_papers: $("refetch").checked, rescore: $("rescore").checked, batch: $("batch").checked } });
       const money = v => v < 0.01 ? "under $0.01" : "about $" + v.toFixed(2);
       $("estimate").innerHTML = `<b>Estimate:</b> ${e.to_score} of ${e.researchers} researchers scored${e.reviews ? `, about ${e.reviews} scorings checked again by the stronger model (top of the ranking and borderline cases)` : ""}: ${money(e.claude_usd)}${e.batch ? " at batch price" : ""}; ${e.reused} reused at no cost` +
         (e.paper_fetches ? `; ${e.paper_fetches} paper fetches from OpenAlex (${e.openalex_requests} requests, ${money(e.openalex_usd)})` : "; no paper fetches") +
@@ -612,6 +612,7 @@ function renderListing() {
   const inRun = new Set(ok.map(x => x.author_id));
   const extra = Object.values(experts).filter(e => !inRun.has(e.author_id)).sort((p, q) => p.order - q.order);
   const members = sl.filter(a => !inRun.has(a) && !experts[a]).map(a => state.pool.find(p => p.id === a)).filter(Boolean);
+  const mergeable = r ? (state.disc.runs || []).filter(x => x.id !== r.id && x.discipline_key === r.discipline_key && ["done", "failed", "interrupted"].includes(x.status)) : [];
   $("runSec").hidden = !r && !extra.length && !members.length;
   $("runTitle").textContent = running ? "Ranking in progress" : r ? "Researchers" : "Researchers of this discipline";
   const memberNote = members.length ? `<div class="meta" style="margin:6px 0">${members.length} on this discipline's list ${r ? "are not in this ranking" : "are not ranked yet"}: use <b>Rank</b> with <b>The confirmed shortlist</b> to score them.</div>` : "";
@@ -627,7 +628,15 @@ function renderListing() {
       <thead><tr><th>#</th><th>Researcher</th><th title="Combined score; the bar shows what the formal title, the subarea analysis and the article share each add">Combined (Title / Sub / Art → points)</th><th title="The subareas make up only the Sub criterion">Subareas (make up “Sub”)</th></tr></thead>
       ${ok.map((x, i) => rankRow(x, i, !running && r.status === "done", b && x.is_baseline)).join("")}${extra.map(expertOnlyRow).join("")}${members.map(memberRow).join("")}</table>${memberNote}` : (running ? "" : `<div class="empty">No results.</div>`)}
     ${errs.length ? `<div style="margin-top:10px">${errs.map(x => `<div class="err">${esc(x.name)}: ${esc(x.error)}</div>`).join("")}</div>` : ""}
+    ${!running && r.total > ok.length ? `<div class="row ed" style="margin-top:8px"><button class="btn small" id="retryRun">Retry the ${r.total - ok.length} not scored, in this ranking</button><span class="meta">They are added to this list; nothing else is scored again.</span><span class="err" id="retryErr"></span></div>` : ""}
+    ${!running && mergeable.length ? `<div class="row ed meta" style="margin-top:8px">Merge another ranking into this one: <select id="mergePick">${mergeable.map(x => `<option value="${x.id}">${fmtDate(x.created_at)} · ${x.total} researchers</option>`).join("")}</select><button class="btn sec small" id="mergeBtn">Merge</button><span class="err" id="mergeErr"></span></div>` : ""}
     ${running && r.pending.length ? `<div class="meta" style="margin-top:8px">Waiting: ${r.pending.map(p => esc(p.name)).join(", ")}</div>` : ""}`;
+  if ($("retryRun")) $("retryRun").onclick = async () => {
+    try { await api(`/api/runs/${runId}/retry`, { method: "POST" }); showDiscipline(state.disc.id, runId); } catch (e) { $("retryErr").textContent = e.message; }
+  };
+  if ($("mergeBtn")) $("mergeBtn").onclick = async () => {
+    try { await api(`/api/runs/${runId}/merge`, { method: "POST", json: { other_run: +$("mergePick").value } }); showDiscipline(state.disc.id, runId); } catch (e) { $("mergeErr").textContent = e.message; }
+  };
   $("runBody").querySelectorAll("tr.click").forEach(tr => tr.onclick = () => {
     const id = tr.dataset.id; state.open.has(id) ? state.open.delete(id) : state.open.add(id);
     const det = $("runBody").querySelector(`tr.detail[data-id="${CSS.escape(id)}"]`); det.hidden = !state.open.has(id);
