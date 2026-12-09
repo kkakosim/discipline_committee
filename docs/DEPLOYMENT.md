@@ -32,22 +32,28 @@ sudo adduser --system --group --home /opt/discipline_committee matcher
 ## 2. Code and Python environment
 
 ```bash
-sudo -u matcher git clone https://github.com/kkakosim/discipline_committee.git /opt/discipline_committee/app-src
-cd /opt/discipline_committee/app-src
-sudo -u matcher git checkout main            # or the branch you want to run
+APP=/opt/discipline_committee/app-src
+sudo -u matcher git clone https://github.com/kkakosim/discipline_committee.git $APP
+# Until pull request 1 is merged the current code is on this branch; afterwards use main.
+sudo -u matcher git -C $APP checkout claude/project-thread-uypgk5
 sudo -u matcher python3 -m venv /opt/discipline_committee/venv
-sudo -u matcher /opt/discipline_committee/venv/bin/pip install -r requirements.txt
+sudo -u matcher /opt/discipline_committee/venv/bin/pip install -r $APP/requirements.txt
 sudo -u matcher mkdir -p /opt/discipline_committee/data /opt/discipline_committee/backups
 ```
+
+The folders belong to the `matcher` user, so your own account cannot `cd` into them: every
+command here uses absolute paths (or `git -C`) and runs as `matcher`. To work inside the folder,
+open a shell as that user: `sudo -u matcher -H bash`, then `cd /opt/discipline_committee/app-src`.
 
 ## 3. Secrets (`.env`)
 
 Secrets live only on the server, never in git (the repository is public).
 
 ```bash
-sudo -u matcher cp .env.example .env
-sudo -u matcher nano .env
-sudo chmod 600 .env
+APP=/opt/discipline_committee/app-src
+sudo -u matcher cp $APP/.env.example $APP/.env
+sudo -u matcher nano $APP/.env
+sudo chmod 600 $APP/.env
 ```
 
 Set at least:
@@ -167,9 +173,9 @@ server. To restore: stop the service, copy a backup over `cache.sqlite3`, remove
 ## 7. Updating
 
 ```bash
-cd /opt/discipline_committee/app-src
-sudo -u matcher git pull
-sudo -u matcher /opt/discipline_committee/venv/bin/pip install -r requirements.txt
+APP=/opt/discipline_committee/app-src
+sudo -u matcher git -C $APP pull
+sudo -u matcher /opt/discipline_committee/venv/bin/pip install -r $APP/requirements.txt
 sudo systemctl restart discipline-matcher
 ```
 
