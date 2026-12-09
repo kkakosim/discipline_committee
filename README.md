@@ -67,6 +67,7 @@ match a scientific discipline.
 ### Scoring
 
 For each subarea:
+
 - *Similarity score*: text similarity between the subarea and each paper (sentence-transformers if
   installed, otherwise built-in TF-IDF); the mean of the 5 closest papers, mapped to 0-100.
 - *Claude score*: Claude reads the 8 most similar papers per subarea plus a profile of the whole

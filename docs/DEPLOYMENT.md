@@ -18,12 +18,14 @@ browser ──HTTPS──> nginx (ports 80/443, certbot certificate) ──> uvi
 ```
 
 You need:
+
 - a server with Ubuntu, a sudo user, nginx and certbot (already there on transp06), port 8010 free;
 - the subdomain `matcher.synathena.io`, whose DNS A record points at the server's IP, like the
   existing synathena.io sites.
   certbot needs it to obtain the HTTPS certificate. Without a domain, see "No domain" at the end.
 
 Nothing below changes the existing nginx sites: the app gets its own file in `sites-available`.
+
 
 ## 1. System packages and a service user
 
@@ -303,6 +305,7 @@ HTTPS, so no SSH keys for Claude and no extra ports.
 2. Install Claude Code (current instructions: https://code.claude.com/docs/en/setup), e.g.
    `curl -fsSL https://claude.ai/install.sh | bash`, then open a new shell (or `source ~/.bashrc`).
 3. Start a terminal session that survives disconnecting, and sign in once:
+
    ```bash
    sudo apt install -y tmux
    tmux new -s claude
@@ -310,6 +313,7 @@ HTTPS, so no SSH keys for Claude and no extra ports.
    claude                 # first run: shows a link to sign in with your Claude account; then type /exit
    claude remote-control
    ```
+
    Detach with Ctrl-B then D (it keeps running). The server now appears as one of your devices in
    the Claude app; approve it there when asked, then ask Claude in the project to deploy.
 4. Claude asks before every step that needs `sudo` (steps 1, 4, 5 and the cron file; step 5
@@ -317,6 +321,7 @@ HTTPS, so no SSH keys for Claude and no extra ports.
    (`tmux attach -t claude`), or allow passwordless sudo for `kkakosim` only during the setup.
 5. When the setup is done, stop it: `tmux attach -t claude`, Ctrl-C, then `exit`. Claude then has
    no access to the server until you start `claude remote-control` again.
+
 
 You still put the secrets into `.env` yourself (step 3) or paste them into the server directly;
 do not send API keys in chat.
