@@ -223,6 +223,10 @@ def select_for_review(d: dict, results: dict[str, dict]) -> dict[str, list[str]]
             why.append(f"subarea score within {settings.review_band:g} points of {settings.review_threshold:g}%")
         # Without a formal-title match, the judge's same-field verdict decides the external path once the record
         # is extensive enough.
+        subs = r.get("subareas") or []
+        zeros = sum(1 for x in subs if x["ai_score"] <= 5 and x["similarity_score"] >= 30)
+        if subs and zeros * 2 >= len(subs):
+            why.append("scores look implausibly low against the papers' similarity")
         if formal[aid] is None and (li.get("in_field_publications") or 0) >= settings.extensive_min_papers:
             why.append("no APELLA subject: the same-field verdict decides the legal path")
         if why:
@@ -247,14 +251,14 @@ def apply_review(result: dict, rv: llm.ReviewJudgment, model: str, reasons: list
     for r in result["subareas"]:
         for e in r.get("evidence", []):
             titles.setdefault(e["id"], (e["title"], e.get("year")))
-    by_name = {j.name.strip().lower(): j for j in rv.subareas}
+    by_name = {j.name.strip().lower(): j for j in rv.changed_subareas}
     first = {"model": result["method"]["model"], "overall_percent": result["overall_percent"],
              "subareas": {r["name"]: r["ai_score"] for r in result["subareas"]},
              "same_scientific_field": (result.get("legal_inputs") or {}).get("same_scientific_field")}
     w_ai = result["method"].get("ai_weight", settings.ai_weight)
     overall = 0.0
-    for i, r in enumerate(result["subareas"]):
-        j = by_name.get(r["name"].strip().lower()) or (rv.subareas[i] if len(rv.subareas) == len(result["subareas"]) else None)
+    for r in result["subareas"]:
+        j = by_name.get(r["name"].strip().lower())
         if j:
             r["ai_score"] = max(0, min(100, j.score))
             r["justification"] = j.justification
@@ -264,9 +268,13 @@ def apply_review(result: dict, rv: llm.ReviewJudgment, model: str, reasons: list
             r["combined_score"] = round(w_ai * r["ai_score"] + (1 - w_ai) * r["similarity_score"], 1)
         overall += r["weight"] * r["combined_score"]
     result["overall_percent"] = round(overall, 1)
-    result["overall_justification"] = rv.overall_justification
+    if rv.overall_justification.strip():
+        result["overall_justification"] = rv.overall_justification
     li = result.setdefault("legal_inputs", {})
-    li["same_scientific_field"], li["same_field_reason"] = rv.same_scientific_field, rv.same_field_reason
+    if rv.same_scientific_field != li.get("same_scientific_field") or rv.same_field_reason.strip():
+        li["same_scientific_field"] = rv.same_scientific_field
+        if rv.same_field_reason.strip():
+            li["same_field_reason"] = rv.same_field_reason
     result["review"] = {"model": model, "note": rv.review_note, "first_pass": first, "reviewed_at": time.time(),
                         "reasons": reasons or []}
     result.pop("review_error", None)
@@ -399,7 +407,8 @@ def _judge_tokens(n_sub: int) -> tuple[int, int]:
 
 def _review_tokens(n_sub: int) -> tuple[int, int]:
     # rules + profile + titles of the papers per subarea + the first assessment; no abstracts
-    return 2300 + n_sub * (TOP_K_FOR_JUDGE * 30 + 200), 450 + n_sub * 250
+    # measured 2026-12-09 at ~$0.075 with full rewrites; changed subareas only should roughly halve the output
+    return 3500 + n_sub * (TOP_K_FOR_JUDGE * 40 + 250), 900 + n_sub * 120
 
 
 def tier_costs(n_sub: int, n_works: int = 100) -> dict:

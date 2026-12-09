@@ -63,9 +63,9 @@ def fake_claude(requests_seen):
             out = {"same_scientific_field": True, "heading_name": "Lovelace Ada", "heading_institution": "Uni",
                    "justification": "Στο OpenAlex καταγράφονται 2 δημοσιεύσεις.", "indicative_work_ids": ["W1"]}
         elif content.startswith("<review_input>"):
-            out = json.loads(json.dumps(JUDGE))
-            out["subareas"][0]["score"] = REVIEW_SCORE[0] if REVIEW_SCORE[0] is not None else out["subareas"][0]["score"]
-            out["review_note"] = "Confirmed the first assessment." if REVIEW_SCORE[0] is None else "Lowered RL: one paper."
+            changed = [] if REVIEW_SCORE[0] is None else [{**JUDGE["subareas"][0], "score": REVIEW_SCORE[0], "justification": "Only W1."}]
+            out = {"changed_subareas": changed, "overall_justification": "", "same_scientific_field": True, "same_field_reason": "",
+                   "review_note": "Confirmed the first assessment." if REVIEW_SCORE[0] is None else "Lowered RL: one paper."}
             calls_by_kind["review"] = calls_by_kind.get("review", 0) + 1
         elif "justification_input" in content:
             out = {"justification": BASELINE_TEXT[0]}
