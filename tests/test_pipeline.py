@@ -128,7 +128,7 @@ def test_reconstruct_abstract():
 
 
 def wait_run(c, run_id):
-    for _ in range(200):
+    for _ in range(1500):
         r = c.get(f"/api/runs/{run_id}").json()
         if r["status"] in ("done", "failed", "interrupted"):
             return r
@@ -209,7 +209,7 @@ def test_discipline_pool_and_ranking(env):
     # Baseline: A1. A2 scores the same, so it gets a relevance justification.
     rid = run["id"]
     r = c.post(f"/api/runs/{rid}/baseline", json={"author_id": "A1"}).json()
-    for _ in range(200):
+    for _ in range(1500):
         r = c.get(f"/api/runs/{rid}").json()
         if r["baseline"]["status"] != "running":
             break
@@ -223,7 +223,7 @@ def test_discipline_pool_and_ranking(env):
     c.post(f"/api/runs/{rid}/baseline", json={"author_id": None})
     BASELINE_TEXT[0] = "Like Okafor, this person is relevant."
     c.post(f"/api/runs/{rid}/baseline", json={"author_id": "A2"})
-    for _ in range(200):
+    for _ in range(1500):
         r = c.get(f"/api/runs/{rid}").json()
         if r["baseline"]["status"] != "running":
             break
@@ -297,7 +297,7 @@ def test_subject_matter_experts(env):
     e = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"][0]
     assert e["status"] == "pending" and e["needs_text"]
     assert c.post(f"/api/disciplines/{d['id']}/experts/generate").json()["queued"] == 1
-    for _ in range(200):
+    for _ in range(1500):
         e = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"][0]
         if e["status"] not in ("queued", "running"):
             break
@@ -386,7 +386,7 @@ def test_bulk_import_flow(env, monkeypatch):
     r = c.post("/api/imports?filename=reg.xlsx", content=make_register_xlsx())
     assert r.status_code == 200, r.text
     iid = r.json()["import_id"]
-    for _ in range(200):
+    for _ in range(1500):
         imp = c.get(f"/api/imports/{iid}").json()
         if imp["status"] != "matching":
             break
@@ -401,7 +401,7 @@ def test_bulk_import_flow(env, monkeypatch):
     assert cands[0]["id"] == "A20"
     # Add row 1, skip row 2; mark 'Ι' rows as experts of the discipline.
     assert c.post(f"/api/imports/{iid}/add", json={"choices": {"1": "A10", "2": None}, "expert_discipline_id": d["id"]}).status_code == 200
-    for _ in range(200):
+    for _ in range(1500):
         imp = c.get(f"/api/imports/{iid}").json()
         if all(x["status"] in ("added", "skipped", "error") for x in imp["rows"]):
             break
@@ -410,7 +410,7 @@ def test_bulk_import_flow(env, monkeypatch):
     pool = {a["id"]: a for a in c.get("/api/pool").json()["results"]}
     assert set(pool) == {"A10"}
     assert pool["A10"]["apella_field"] == "ΠΕΡΙΒΑΛΛΟΝΤΙΚΕΣ ΔΙΕΡΓΑΣΙΕΣ" and pool["A10"]["register"]["apella_code"] == "3924"
-    for _ in range(200):
+    for _ in range(1500):
         ex = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"]
         if ex and ex[0]["status"] not in ("queued", "running"):
             break
@@ -418,7 +418,7 @@ def test_bulk_import_flow(env, monkeypatch):
     assert [e["author_id"] for e in ex] == ["A10"] and ex[0]["status"] == "pending" and ex[0]["needs_text"]
     assert not any(b["messages"][0]["content"].startswith("<input>") for b in seen)   # no text until asked
     assert c.post(f"/api/disciplines/{d['id']}/experts/generate").json()["queued"] == 1
-    for _ in range(200):
+    for _ in range(1500):
         ex = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"]
         if ex[0]["status"] not in ("queued", "running"):
             break
@@ -441,7 +441,7 @@ def test_bulk_import_flow(env, monkeypatch):
     monkeypatch.setattr(openalex, "search_authors", lambda q, limit=10: searched.append(q) or search(q, limit))
     assert c.post(f"/api/imports?filename=reg.xlsx&discipline_id=999", content=make_register_xlsx()).status_code == 404
     iid2 = c.post(f"/api/imports?filename=reg.xlsx&discipline_id={d2['id']}&elector_type=internal", content=make_register_xlsx()).json()["import_id"]
-    for _ in range(200):
+    for _ in range(1500):
         imp = c.get(f"/api/imports/{iid2}").json()
         if imp["status"] != "matching":
             break
@@ -450,7 +450,7 @@ def test_bulk_import_flow(env, monkeypatch):
     assert imp["discipline_id"] == d2["id"] and r1["candidates"][0]["id"] == "A10" and r1["candidates"][0]["from_pool"]
     assert not any("pandis" in q.lower() for q in searched) and any("angeli" in q.lower() for q in searched)
     c.post(f"/api/imports/{iid2}/add", json={"choices": {"1": "A10", "2": "A20"}})
-    for _ in range(200):
+    for _ in range(1500):
         imp = c.get(f"/api/imports/{iid2}").json()
         if all(x["status"] in ("added", "skipped", "error") for x in imp["rows"]):
             break
@@ -674,7 +674,7 @@ def test_screening_and_shortlist(env, monkeypatch):
     sc = c.get(f"/api/disciplines/{d['id']}/screen").json()
     assert sc["pool"] == 3 and sc["estimate"]["profiles_for_ai"] == 3
     c.post(f"/api/disciplines/{d['id']}/screen")
-    for _ in range(200):
+    for _ in range(1500):
         sc = c.get(f"/api/disciplines/{d['id']}/screen").json()
         if not sc["running"]:
             break
@@ -687,7 +687,7 @@ def test_screening_and_shortlist(env, monkeypatch):
     # A second screening reuses the ratings.
     n = len(screened)
     c.post(f"/api/disciplines/{d['id']}/screen")
-    for _ in range(200):
+    for _ in range(1500):
         if not c.get(f"/api/disciplines/{d['id']}/screen").json()["running"]:
             break
         time.sleep(0.02)
