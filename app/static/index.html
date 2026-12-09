@@ -56,6 +56,11 @@
   .expert textarea { min-height:170px; font-size:14px; }
   .warn { color:var(--mid); font-weight:600; }
   .apella { display:flex; gap:6px; align-items:center; margin:6px 0; } .apella input { flex:1; padding:5px 8px; font-size:13px; }
+  .cand { display:flex; gap:8px; align-items:flex-start; padding:6px 8px; border:1px solid var(--line); border-radius:7px; margin-bottom:6px; cursor:pointer; }
+  .cand:hover { border-color:var(--accent); } .cand.sel { border-color:var(--accent); background:var(--accent-soft); }
+  .cand input { margin-top:4px; } .imp-row td { vertical-align:top; } .imp-row.done td { opacity:.6; }
+  .score { font-size:12px; font-weight:600; color:var(--muted); }
+  .stickybar { position:sticky; top:0; background:#fff; z-index:2; padding:10px 0; border-bottom:1px solid var(--line); margin-bottom:8px; }
   select { font:inherit; padding:4px 6px; border-radius:6px; border:1px solid var(--line); }
 </style>
 </head>
@@ -397,14 +402,36 @@ async function showPool() {
       <div id="sRes"></div>
     </section>
     <section>
+      <h4>Import from Excel</h4>
+      <p class="meta">Upload a register in the format of the external electors list (columns Επώνυμο, Όνομα, Τμήμα, Ίδρυμα, Βαθμίδα, Γνωστικό Αντικείμενο μέλους, …). For each row the tool suggests matching researchers from OpenAlex; you choose who to add.</p>
+      <div class="row"><input type="file" id="xlsx" accept=".xlsx"><button class="btn" id="upBtn">Upload and match</button></div>
+      <div class="err" id="upErr"></div>
+      <div id="impList" style="margin-top:8px"></div>
+    </section>
+    <section>
       <h4>In the pool (${state.pool.length})</h4>
       ${state.pool.length ? `<table><thead><tr><th>Researcher</th><th>Papers</th><th>Fetched</th><th></th></tr></thead><tbody>${state.pool.map(a => `
         <tr><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
+          ${a.register ? `<div class="meta">Register: ${esc([a.register.rank, a.register.department, a.register.institution, a.register.apella_code ? "ΑΠΕΛΛΑ " + a.register.apella_code : ""].filter(Boolean).join(" · "))}</div>` : ""}
           <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" data-apella="${esc(a.id)}" value="${esc(a.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small" data-apsave="${esc(a.id)}">Save</button></div></td>
           <td>${a.cached_papers}</td><td class="meta">${fmtDate(a.works_fetched_at)}</td>
           <td><button class="btn danger small" data-rm="${esc(a.id)}">Remove</button></td></tr>`).join("")}</tbody></table>`
         : `<div class="empty">No researchers yet. Search above, or open a discipline and use Find researchers.</div>`}
     </section>`;
+  $("upBtn").onclick = async () => {
+    const f = $("xlsx").files[0]; $("upErr").textContent = "";
+    if (!f) { $("upErr").textContent = "Choose an .xlsx file first."; return; }
+    $("upBtn").disabled = true; $("upBtn").textContent = "Uploading…";
+    try {
+      const r = await fetch("/api/imports?filename=" + encodeURIComponent(f.name), { method: "POST", body: f });
+      const body = await r.json(); if (!r.ok) throw new Error(body.detail || r.statusText);
+      showImport(body.import_id);
+    } catch (e) { $("upErr").textContent = e.message; $("upBtn").disabled = false; $("upBtn").textContent = "Upload and match"; }
+  };
+  api("/api/imports").then(({ results }) => {
+    $("impList").innerHTML = results.length ? `<div class="meta">Earlier imports:</div>` + results.map(i => `<div><a href="#" data-imp="${i.id}">${esc(i.filename)}</a> <span class="meta">· ${i.rows} rows · ${i.added} added · ${fmtDate(i.created_at)}</span></div>`).join("") : "";
+    $("impList").querySelectorAll("a[data-imp]").forEach(a => a.onclick = (e) => { e.preventDefault(); showImport(+a.dataset.imp); });
+  }).catch(() => {});
   const search = async () => {
     $("sErr").textContent = ""; $("sRes").innerHTML = ""; const q = $("q").value.trim(); if (!q) return;
     $("searchBtn").disabled = true;
@@ -427,6 +454,84 @@ async function showPool() {
     catch (e) { alertInline(b.closest("td"), e.message); }
   });
   document.querySelectorAll("button[data-rm]").forEach(b => b.onclick = async () => { await api(`/api/pool/${b.dataset.rm}`, { method: "DELETE" }); showPool(); });
+}
+
+// ---------- import review ----------
+let impTimer = null;
+async function showImport(id) {
+  stopPolling(); if (impTimer) clearTimeout(impTimer);
+  state.view = "import"; state.imp = { id, choices: {} }; loadDisciplines();
+  $("main").innerHTML = `<section><div id="impHead"></div><div id="impBody"></div></section>`;
+  await renderImport();
+}
+
+async function renderImport() {
+  if (impTimer) { clearTimeout(impTimer); impTimer = null; }
+  if (state.view !== "import") return;
+  const id = state.imp.id, imp = await api(`/api/imports/${id}`);
+  if (state.view !== "import" || state.imp.id !== id) return;
+  const ch = state.imp.choices;
+  const matched = imp.rows.filter(r => r.status !== "pending").length;
+  const busy = imp.status === "matching" || imp.rows.some(r => r.status === "adding");
+  const nChosen = Object.values(ch).filter(Boolean).length, nSkip = Object.values(ch).filter(v => v === null).length;
+  $("impHead").innerHTML = `
+    <div class="spread"><div><h2>Import: ${esc(imp.filename)}</h2>
+      <div class="meta">${imp.rows.length} rows · ${imp.status === "matching" ? `matching ${matched} of ${imp.rows.length}…` : esc(imp.status)} · ${imp.rows.filter(r => r.status === "added").length} added</div></div>
+      <div class="row"><button class="btn sec small" id="impBack">Back to pool</button><button class="btn danger small" id="impDel">Delete import</button></div></div>
+    ${imp.status === "matching" ? `<div class="progress"><div style="width:${Math.round(100 * matched / imp.rows.length)}%"></div></div>` : ""}
+    ${imp.error ? `<div class="err">${esc(imp.error)}</div>` : ""}
+    <p class="meta">For each row pick the researcher it refers to, or "Not in this list" to skip it. Names were transliterated from Greek and candidates ranked by name and institution; <b>Suggested</b> marks a clear best match. Nothing is added until you click <b>Add selected</b>. Each added researcher gets the register's member subject as their APELLA field.</p>
+    <div class="stickybar row">
+      <button class="btn sec small" id="pickSug">Select all suggested</button>
+      <label class="meta" style="display:flex; gap:6px; align-items:center">Also mark rows with Ι (same subject) as experts of
+        <select id="impDisc"><option value="">— no discipline —</option>${state.disciplines.map(d => `<option value="${d.id}">${esc(d.title)}</option>`).join("")}</select></label>
+      <button class="btn" id="impAdd" ${nChosen + nSkip ? "" : "disabled"}>Add selected (${nChosen})${nSkip ? ` · skip ${nSkip}` : ""}</button>
+    </div>`;
+  const editing = document.activeElement && document.activeElement.closest && document.activeElement.closest("#impBody");
+  if (!editing) $("impBody").innerHTML = `<table><thead><tr><th>#</th><th style="width:32%">Register entry</th><th>OpenAlex candidates</th></tr></thead><tbody>${imp.rows.map(r => importRow(r, ch)).join("")}</tbody></table>`;
+  $("impBack").onclick = showPool;
+  $("impDel").onclick = async () => { if (!window.confirm("Delete this import? Researchers already added stay in the pool.")) return; await api(`/api/imports/${id}`, { method: "DELETE" }); showPool(); };
+  $("pickSug").onclick = () => { imp.rows.forEach(r => { const s = r.candidates.find(c => c.suggested); if (s && !["added", "skipped"].includes(r.status) && !(r.row_no in ch)) ch[r.row_no] = s.id; }); renderImport(); };
+  $("impAdd").onclick = async () => {
+    $("impAdd").disabled = true;
+    try {
+      const did = $("impDisc").value ? +$("impDisc").value : null;
+      await api(`/api/imports/${id}/add`, { method: "POST", json: { choices: Object.fromEntries(Object.entries(ch)), expert_discipline_id: did } });
+      state.imp.choices = {}; await loadPool(); renderImport();
+    } catch (e) { alertInline($("impHead"), e.message); $("impAdd").disabled = false; }
+  };
+  $("impBody").querySelectorAll("input[type=radio]").forEach(inp => inp.onchange = () => { ch[inp.dataset.row] = inp.value || null; inp.blur(); renderImport(); });
+  $("impBody").querySelectorAll("button[data-msearch]").forEach(b => b.onclick = async () => {
+    const n = b.dataset.msearch, q = $("impBody").querySelector(`input[data-mq="${n}"]`).value.trim(); if (q.length < 3) return;
+    b.disabled = true; b.textContent = "Searching…";
+    try { await api(`/api/imports/${id}/rows/${n}/search`, { method: "POST", json: { q } }); delete ch[n]; }
+    catch (e) { alertInline(b.closest("td"), e.message); }
+    if (document.activeElement) document.activeElement.blur();
+    renderImport();
+  });
+  if (busy) impTimer = setTimeout(renderImport, 2500);
+}
+
+function importRow(r, ch) {
+  const d = r.data, done = ["added", "skipped"].includes(r.status);
+  const chosen = r.row_no in ch ? ch[r.row_no] : (r.chosen_author_id ?? undefined);
+  const cands = r.candidates.map(c => `
+    <label class="cand ${chosen === c.id ? "sel" : ""}"><input type="radio" name="r${r.row_no}" data-row="${r.row_no}" value="${esc(c.id)}" ${chosen === c.id ? "checked" : ""} ${done ? "disabled" : ""}>
+      <div><b>${esc(c.name)}</b> ${c.suggested ? `<span class="badge above">Suggested</span>` : ""} ${c.in_pool ? `<span class="badge base">In pool</span>` : ""} <span class="score">match ${Math.round(c.match_score * 100)}%</span>
+        <div class="meta">${esc(c.institutions.join("; ") || (c.past_institutions || []).slice(0, 2).join("; ") || "Institution unknown")}${c.orcid ? " · ORCID " + esc(c.orcid) : ""} · ${c.works_count} works · ${c.cited_by_count} citations</div>
+        <div class="meta">${esc(c.top_topics.slice(0, 3).join(", "))}</div>
+        ${(c.top_works || []).map(w => `<div class="meta">• ${esc(w.title)} (${esc(w.year)})</div>`).join("")}</div></label>`).join("");
+  const status = r.status === "added" ? `<span class="badge above">Added</span>` : r.status === "skipped" ? `<span class="badge">Skipped</span>` : r.status === "adding" ? `<span class="meta">Adding…</span>` : "";
+  return `<tr class="imp-row ${done ? "done" : ""}"><td>${r.row_no}</td>
+    <td><b>${esc(d.surname)} ${esc(d.first_name)}</b> ${status}
+      <div class="meta">${esc([d.rank, d.department, d.institution].filter(Boolean).join(" · "))}</div>
+      ${d.member_subject ? `<div class="meta">Γνωστικό αντικείμενο: ${esc(d.member_subject)}</div>` : ""}
+      ${d.same_or_related ? `<div class="meta">Ι/Σ: ${esc(d.same_or_related)}${d.apella_code ? " · ΑΠΕΛΛΑ " + esc(d.apella_code) : ""}</div>` : ""}
+      ${r.variants.length ? `<div class="meta">Searched: ${esc(r.variants.join(", "))}</div>` : ""}
+      ${r.error ? `<div class="err">${esc(r.error)}</div>` : ""}</td>
+    <td>${r.status === "pending" ? `<span class="meta">Matching…</span>` : (cands || `<div class="meta">No candidates found.</div>`)}
+      ${done ? "" : `<label class="cand ${chosen === null ? "sel" : ""}"><input type="radio" name="r${r.row_no}" data-row="${r.row_no}" value="" ${chosen === null ? "checked" : ""}> <span>Not in this list (skip)</span></label>
+      <div class="row"><input type="text" class="grow" data-mq="${r.row_no}" placeholder="Search another name, ORCID or OpenAlex ID"><button class="btn sec small" data-msearch="${r.row_no}">Search</button></div>`}</td></tr>`;
 }
 
 // ---------- start ----------

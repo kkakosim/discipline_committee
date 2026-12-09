@@ -27,7 +27,9 @@ discipline (for example, to check committee composition or screen candidates). T
    written without mentioning the baseline researcher;
 7. keeps, per discipline, a list of **subject matter experts** («Τουλάχιστον 50% του συνολικού
    έργου στο γνωστικό αντικείμενο»), marked by hand, each with a **Greek justification** in the
-   committee template's structure, and exports the list as a **Word document**.
+   committee template's structure, and exports the list as a **Word document**;
+8. **imports researchers in bulk** from an Excel register (the external electors list format):
+   each row gets a short list of OpenAlex candidates and the user decides who is added.
 
 Target deployment: run locally for testing, then on an Ubuntu server for a small group of users.
 
@@ -44,6 +46,7 @@ Target deployment: run locally for testing, then on an Ubuntu server for a small
 | LLM | Claude, default model `claude-opus-5-5`. |
 | Subject matter experts | Marked manually per discipline. For each, Claude counts the papers inside the discipline (from titles, venues, keywords) and writes a Greek-only justification following the committee's sample document (structure and style only; the sample was for another discipline). Bibliometrics come from OpenAlex, not Scopus. |
 | APELLA field | Every researcher has an optional free-text field with the formal subject of their discipline as listed in the APELLA system; the Greek justification uses it where the template states the researcher's subject. |
+| Bulk import | Excel upload in the format of the register of external electors. Google Scholar has no API, so candidates come from OpenAlex: Claude proposes likely English spellings of Greek names (ELOT 743 transliteration as fallback) and the English institution name; candidates are ranked by name and institution and shown with affiliations, topics and top papers. The user picks one per row, skips it, or searches by hand; nothing is added without confirmation. |
 | Baseline researcher | The user picks one researcher in a finished ranking. The threshold is that researcher's overall %; every other researcher at or above it gets a relevance justification that must not name or refer to the baseline. (Interpretation of the owner's request "select one of the authors as the basis, i.e. >50% similarity".) |
 
 ## 3. Architecture
@@ -77,6 +80,7 @@ server process (see §7.4).
 | `app/embeddings.py` | Subarea-to-paper similarity: sentence-transformers if installed, else built-in TF-IDF. Cosine to percent calibration. |
 | `app/llm.py` | Claude calls with structured output: `decompose_field`, `judge_match`. Pydantic schemas. Raises `LLMError`. |
 | `app/experts.py` | Subject matter experts: paper classification, statistics, Greek justification, reference formatting, Word export. |
+| `app/importer.py` | Excel register parsing, Greek-to-Latin name variants, candidate search and ranking, background matching and adding. |
 | `app/service.py` | Business logic: cache-aware paper loading, pool, discipline keys and decomposition cache, scoring, ranking runs, discovery. |
 | `app/main.py` | FastAPI routes (§6), lifespan hook that marks interrupted runs. |
 | `app/static/index.html` | Whole UI: HTML, CSS and JS in one file, no build step. |
@@ -143,7 +147,13 @@ All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex o
 | `POST /api/pool` | `{author_id: "A..."}` | Fetches profile and papers, adds to pool. |
 | `DELETE /api/pool/{author_id}` | | Removes from pool (cached papers stay). |
 | `PUT /api/authors/{author_id}/apella` | `{apella_field: str \| null}` | Sets the researcher's APELLA subject (max 500 chars). |
-| `GET /api/disciplines/{id}/experts` | | `{results: [expert]}` (§7.8). |
+| `GET /api/disciplines/{id}/experts` | | `{results: [expert]}` (§7.7). |
+| `POST /api/imports?filename=` | raw .xlsx bytes (max 10 MB) | `{import_id}`; parsing is immediate, matching runs in the background. |
+| `GET /api/imports` | | Recent imports with row and added counts. |
+| `GET /api/imports/{id}` | | Import with `rows[] {row_no, data, status, variants, institution_en, candidates[], chosen_author_id, error}`; candidates carry `match_score`, `suggested`, `top_works`, `in_pool`. |
+| `POST /api/imports/{id}/rows/{row_no}/search` | `{q}` | Replaces the row's candidates with a manual search (name, ORCID or OpenAlex ID). |
+| `POST /api/imports/{id}/add` | `{choices: {"<row_no>": "A..." \| null}, expert_discipline_id?}` | Adds chosen researchers (null skips the row) in the background. |
+| `DELETE /api/imports/{id}` | | Deletes the import (added researchers stay). |
 | `POST /api/disciplines/{id}/experts` | `{author_id}` | Marks a researcher as expert (adds to pool if unknown) and starts generation in the background. |
 | `POST /api/disciplines/{id}/experts/{author_id}/regenerate` | | Recomputes statistics and rewrites the text (discards hand edits). |
 | `PUT /api/disciplines/{id}/experts/{author_id}` | `{heading_name?, heading_institution?, justification?}` | Saves hand edits; sets `edited`. |
@@ -283,7 +293,37 @@ OpenAlex and the current month, with the counting criterion; then per expert «N
 (Institution)», the paragraph and «Ενδεικτικές δημοσιεύσεις:» with bullets. Only `done` experts are
 included, in the order they were marked.
 
-### 7.8 Discovery (`openalex.discover_authors`, `service.discover`)
+### 7.8 Bulk import (`app/importer.py`)
+
+1. **Parsing** (`parse_excel`, openpyxl): the first sheet with a header cell «Επώνυμο» in its first
+   40 rows. Headers are matched after removing accents and upper-casing, by prefix:
+   Γνωστικό Αντικείμενο Μητρώου → `registry_subject` (merged cells carried down), α/α → `seq`,
+   Επώνυμο → `surname`, Όνομα → `first_name`, Τμήμα → `department`, Ίδρυμα → `institution`,
+   Βαθμίδα → `rank`, Γνωστικό Αντικείμενο μέλους → `member_subject`, ΙΔΙΟ (Ι) ή ΣΥΝΑΦΕΣ (Σ) →
+   `same_or_related`, ΑΙΤΙΟΛΟΓΗΣΗ → `justification`, ΦΕΚ → `fek`, Κωδικός ΑΠΕΛΛΑ → `apella_code`.
+   Rows without a surname are skipped; at most 500 rows.
+2. **Spellings** (`llm.latin_spellings`, batches of 40, effort `low`): 2-5 likely English spellings
+   per name (ELOT 743, informal forms such as Σπυρίδων → Spyros, b/v, ch/h variants), plus English
+   institution and department names. The deterministic ELOT 743 transliteration (`elot`) is always
+   added, and is the only variant if Claude is unavailable.
+3. **Candidates** (`find_candidates`): OpenAlex author search for up to 4 variants, merged, scored
+   `0.55 × name + 0.35 × institution + 0.10 × activity` where name compares surname and first name
+   (initials allowed) with the candidate's display and alternative names, institution compares the
+   register institution (English and original) with current and past OpenAlex affiliations, and
+   activity is works/30 capped at 1. Top 5 are kept with their 2 most cited works. The best is
+   **Suggested** if its score is at least 0.75 and 0.1 above the next.
+4. **Review** (UI): per row, choose a candidate, "Not in this list", or a manual search.
+   "Select all suggested" fills in suggestions for untouched rows. Nothing is written to the pool
+   before **Add selected**.
+5. **Adding** (`add_chosen`, background): `add_to_pool` (fetches papers), APELLA field ←
+   `member_subject`, all register columns stored as `authors.metadata_json` (shown in the pool as
+   "Register: rank · department · institution · ΑΠΕΛΛΑ code"). Optionally, rows with Ι (same
+   subject) are marked as subject matter experts of a chosen discipline (§7.7).
+
+Import state lives in `imports` and `import_rows`; a restart marks unfinished matching or adding as
+interrupted.
+
+### 7.9 Discovery (`openalex.discover_authors`, `service.discover`)
 
 For each subarea, one grouped query
 `/works?search=<subarea name>&filter=from_publication_date:<year>-01-01&group_by=authorships.author.id`.
@@ -296,16 +336,18 @@ returned Bengio, Van Gool, Schuller, Watanabe and similar.
 
 | Table | Columns | Notes |
 |---|---|---|
-| `authors` | `id` PK, `profile_json`, `works_fetched_at`, `in_pool` (0/1), `added_at`, `apella_field` | Every looked-up author; pool membership is a flag. |
+| `authors` | `id` PK, `profile_json`, `works_fetched_at`, `in_pool` (0/1), `added_at`, `apella_field`, `metadata_json` (register columns from an import) | Every looked-up author; pool membership is a flag. |
 | `works` | (`author_id`, `id`) PK, `work_json` | Normalized papers per author; replaced on each fetch. |
 | `embeddings` | (`work_id`, `model`) PK, `vector_json` | Neural vectors only. `work_id` holds `<work id>:<sha1 of text>` so changed text is re-embedded. |
 | `disciplines` | `id` PK, `title`, `description`, `decomposition_json`, `decomposition_key`, `created_at`, `updated_at`, `greek_summary_json`, `greek_summary_key` | |
 | `runs` | `id` PK, `discipline_id`, `discipline_key`, `author_ids_json`, `status`, `error`, `created_at`, `finished_at`, `baseline_author_id`, `baseline_status`, `baseline_error` | Baseline columns are added by migration. |
 | `discipline_experts` | (`discipline_id`, `author_id`) PK, `status`, `error`, `stats_json`, `heading_name`, `heading_institution`, `justification`, `indicative_json`, `edited`, `created_at`, `updated_at` | Subject matter experts per discipline. |
+| `imports` | `id` PK, `filename`, `status` (matching / ready / failed), `error`, `created_at` | Bulk imports. |
+| `import_rows` | (`import_id`, `row_no`) PK, `data_json`, `status`, `variants_json`, `institution_en`, `candidates_json`, `chosen_author_id`, `error` | Row status: pending, ready, error, adding, added, skipped. |
 | `baseline_notes` | (`run_id`, `baseline_author_id`, `author_id`) PK, `justification`, `error`, `created_at` | Relevance justifications for researchers at or above a baseline. |
 | `results` | `id` PK, `run_id`, `discipline_id`, `discipline_key`, `author_id`, `status` (done/error), `overall_percent`, `result_json`, `error`, `created_at` | Indexed on (`discipline_key`, `author_id`, `status`) and `run_id`. |
 
-Migration: on first connection, missing `authors.in_pool` / `added_at` / `apella_field`,
+Migration: on first connection, missing `authors.in_pool` / `added_at` / `apella_field` / `metadata_json`,
 `disciplines.greek_summary_*` and `runs.baseline_*` columns are added (for databases created by earlier versions). An unused `assessments` table from that version may
 also exist.
 
@@ -316,11 +358,12 @@ papers_considered}`, `cache {source, fetched_at}`.
 
 ## 9. Testing
 
-- `python -m pytest -q` runs 7 offline tests. OpenAlex functions are monkeypatched; Claude is
+- `python -m pytest -q` runs 9 offline tests. OpenAlex functions are monkeypatched; Claude is
   replaced by a real `anthropic.Anthropic` client over an `httpx2.MockTransport` (the SDK uses
   `httpx2`, not `httpx`), so the request shape (model, effort, fallbacks, JSON schema) is checked.
 - Covered: discipline CRUD, pool add/remove, whole-pool and subset runs, result reuse, re-scoring
-  after an edit, subject matter experts (statistics, references, hand edits, Word export), APELLA
+  after an edit, Excel register parsing and ELOT transliteration, the bulk import flow (matching,
+  suggestion, manual search, add/skip, APELLA field, expert marking), subject matter experts (statistics, references, hand edits, Word export), APELLA
   field, baseline justifications (including rejection of text naming the baseline),
   discovery, input validation, cut-off Claude output, stale-cache fallback when
   OpenAlex is down, migration of an old database.
@@ -359,6 +402,9 @@ papers_considered}`, `cache {source, fetched_at}`.
 13. **Greek grammatical gender** in the justification is inferred from the name; check it and edit
     by hand when needed.
 14. Researchers marked as experts below 50% are allowed (the mark is manual) but flagged in the UI.
+15. **Import matching** depends on OpenAlex name search; researchers with few indexed papers or
+    unusual spellings may need a manual search. ORCID's public search could be added as a second
+    source. Match-score weights and the 0.75 suggestion threshold are first guesses.
 
 ## 11. Deployment notes (Ubuntu, not done yet)
 

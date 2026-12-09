@@ -11,6 +11,9 @@ match a scientific discipline.
   so the app lists candidates (institution, ORCID, paper count, topics) and you pick. Their papers
   (title, abstract, keywords, topics) come from [OpenAlex](https://openalex.org) and are cached in
   SQLite, re-fetched when older than `CACHE_MAX_AGE_DAYS` (default 30).
+- **Import from Excel.** Upload a register (e.g. the external electors list). Greek names are turned
+  into likely English spellings, each row gets a short list of OpenAlex candidates (affiliation,
+  topics, top papers), and you pick, skip or search by hand before anything is added.
 - **Find researchers.** For a discipline, OpenAlex suggests authors with the most recent papers
   matching its subareas; add the ones you want to the pool.
 - **Baseline.** In a finished ranking, pick one researcher as the baseline: everyone scoring at or

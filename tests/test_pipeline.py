@@ -42,7 +42,12 @@ def fake_claude(requests_seen):
         body = json.loads(request.content)
         requests_seen.append(body)
         content = body["messages"][0]["content"]
-        if "<papers>" in content:
+        if content.startswith("<rows>"):
+            rows = json.loads(content.split("<rows>\n", 1)[1].rsplit("\n</rows>", 1)[0])
+            out = {"rows": [{"row_no": r["row_no"], "latin_names": ["Spyros Pandis", "Spyridon Pandis"] if r["surname"] == "ΠΑΝΔΗΣ" else [f"{r['first_name'].title()} {r['surname'].title()}"],
+                             "institution_en": "University of Patras" if r["institution"] == "ΠΑΝΕΠΙΣΤΗΜΙΟ ΠΑΤΡΩΝ" else r["institution"],
+                             "department_en": ""} for r in rows]}
+        elif "<papers>" in content:
             out = {"in_field_ids": ["W1", "W999"]}
         elif content.startswith("<title>"):
             out = {"summary_bullets": ["Προσανατολισμός στη ρομποτική μάθηση."], "counting_criterion": "αφορούν ρομποτική μάθηση"}
@@ -246,3 +251,86 @@ def test_short_author():
     from app.experts import short_author
     assert short_author("Ioannis D. Dimakopoulos") == "Dimakopoulos I.D."
     assert short_author("Plato") == "Plato"
+
+
+def make_register_xlsx() -> bytes:
+    import io
+    from openpyxl import Workbook
+    wb = Workbook(); ws = wb.active
+    ws.append([None, "ΠΟΛΥΤΕΧΝΙΚΗ ΣΧΟΛΗ"])
+    ws.append([None, "ΤΜΗΜΑ Χημικών Μηχανικών"])
+    ws.append([None, "Γνωστικό Αντικείμενο Μητρώου", "α/α", "Επώνυμο", "Όνομα", "Τμήμα", "Ίδρυμα", "Βαθμίδα",
+               "Γνωστικό Αντικείμενο\nμέλους ΔΕΠ", "ΙΔΙΟ (Ι) ή ΣΥΝΑΦΕΣ (Σ) με αυτό του", "ΑΙΤΙΟΛΟΓΗΣΗ", "ΦΕΚ διορισμού", "Κωδικός ΑΠΕΛΛΑ"])
+    ws.append([None, "Φαινόμενα Μεταφοράς", 1, "ΠΑΝΔΗΣ", "ΣΠΥΡΙΔΩΝ", "ΧΗΜΙΚΩΝ ΜΗΧΑΝΙΚΩΝ", "ΠΑΝΕΠΙΣΤΗΜΙΟ ΠΑΤΡΩΝ", "ΚΑΘΗΓΗΤΗΣ",
+               "ΠΕΡΙΒΑΛΛΟΝΤΙΚΕΣ ΔΙΕΡΓΑΣΙΕΣ", "Ι", "Τουλάχιστον 50% του συνολικού έργου στο γνωστικο αντικείμενο", "86/21-4-2003", 3924])
+    ws.append([None, None, 2, "Angeli", "Panagiota", "Chemical Engineering", "University College London", "ΚΑΘΗΓΗΤΡΙΑ",
+               "CHEMICAL ENGINEERING", "Σ", "Συναφές", None, 2])
+    ws.append([None, None, None, None, None])
+    buf = io.BytesIO(); wb.save(buf); return buf.getvalue()
+
+
+def test_parse_register_and_transliterate():
+    from app import importer
+    rows = importer.parse_excel(make_register_xlsx())
+    assert len(rows) == 2
+    assert rows[0]["surname"] == "ΠΑΝΔΗΣ" and rows[0]["member_subject"] == "ΠΕΡΙΒΑΛΛΟΝΤΙΚΕΣ ΔΙΕΡΓΑΣΙΕΣ"
+    assert rows[0]["apella_code"] == "3924" and rows[0]["same_or_related"] == "Ι"
+    assert rows[1]["registry_subject"] == "Φαινόμενα Μεταφοράς"  # merged cell carried down
+    assert importer.elot("ΠΑΝΔΗΣ") == "Pandis" and importer.elot("ΣΠΥΡΙΔΩΝ") == "Spyridon"
+
+
+def test_bulk_import_flow(env, monkeypatch):
+    from app.main import app
+    c = TestClient(app)
+    people = {
+        "A10": {"id": "A10", "name": "Spyros N. Pandis", "orcid": None, "works_count": 400, "cited_by_count": 50000,
+                "institutions": ["University of Patras"], "past_institutions": ["Carnegie Mellon University"],
+                "top_topics": ["Aerosols"], "alternative_names": ["S. N. Pandis"]},
+        "A11": {"id": "A11", "name": "Spyros Pandis", "orcid": None, "works_count": 3, "cited_by_count": 4,
+                "institutions": ["Some Hospital"], "past_institutions": [], "top_topics": ["Medicine"], "alternative_names": []},
+        "A20": {"id": "A20", "name": "Panagiota Angeli", "orcid": None, "works_count": 200, "cited_by_count": 7000,
+                "institutions": ["University College London"], "past_institutions": [], "top_topics": ["Multiphase flow"], "alternative_names": []},
+    }
+    def search(q, limit=10):
+        ql = q.lower()
+        return [p for p in people.values() if ql.split()[-1] in p["name"].lower()]
+    monkeypatch.setattr(openalex, "search_authors", search)
+    monkeypatch.setattr(openalex, "top_works", lambda aid, n=2: [{"title": "Top paper", "year": 2020, "cited_by_count": 9}])
+    monkeypatch.setattr(openalex, "get_author", lambda aid: people.get(aid, {**people["A20"], "id": aid}))
+
+    d = c.post("/api/disciplines", json={"title": "Φαινόμενα Μεταφοράς", "description": "Transport phenomena and complex fluid flows."}).json()
+    r = c.post("/api/imports?filename=reg.xlsx", content=make_register_xlsx())
+    assert r.status_code == 200, r.text
+    iid = r.json()["import_id"]
+    for _ in range(200):
+        imp = c.get(f"/api/imports/{iid}").json()
+        if imp["status"] != "matching":
+            break
+        time.sleep(0.02)
+    assert imp["status"] == "ready"
+    row1, row2 = imp["rows"]
+    assert row1["candidates"][0]["id"] == "A10" and row1["candidates"][0].get("suggested")
+    assert "Spyros Pandis" in row1["variants"]
+    assert row2["candidates"][0]["id"] == "A20"
+    # Manual search replaces the candidates of a row.
+    cands = c.post(f"/api/imports/{iid}/rows/2/search", json={"q": "Panagiota Angeli"}).json()["candidates"]
+    assert cands[0]["id"] == "A20"
+    # Add row 1, skip row 2; mark 'Ι' rows as experts of the discipline.
+    assert c.post(f"/api/imports/{iid}/add", json={"choices": {"1": "A10", "2": None}, "expert_discipline_id": d["id"]}).status_code == 200
+    for _ in range(200):
+        imp = c.get(f"/api/imports/{iid}").json()
+        if all(x["status"] in ("added", "skipped", "error") for x in imp["rows"]):
+            break
+        time.sleep(0.02)
+    assert [x["status"] for x in imp["rows"]] == ["added", "skipped"], imp["rows"]
+    pool = {a["id"]: a for a in c.get("/api/pool").json()["results"]}
+    assert set(pool) == {"A10"}
+    assert pool["A10"]["apella_field"] == "ΠΕΡΙΒΑΛΛΟΝΤΙΚΕΣ ΔΙΕΡΓΑΣΙΕΣ" and pool["A10"]["register"]["apella_code"] == "3924"
+    for _ in range(200):
+        ex = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"]
+        if ex and ex[0]["status"] not in ("queued", "running"):
+            break
+        time.sleep(0.02)
+    assert [e["author_id"] for e in ex] == ["A10"]
+    assert c.post(f"/api/imports/{iid}/add", json={"choices": {"1": "bad"}}).status_code == 422
+    assert c.post("/api/imports", content=b"not a workbook").status_code == 400

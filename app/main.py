@@ -4,12 +4,12 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import db, experts, llm, openalex, service
+from . import db, experts, importer, llm, openalex, service
 from .config import settings
 
 STATIC = Path(__file__).parent / "static"
@@ -20,6 +20,10 @@ AUTHOR_ID = r"^A\d+$"
 async def lifespan(app: FastAPI):
     service.mark_interrupted_runs()
     experts.mark_interrupted()
+    with db.connect() as c:  # matching and adding run in-process; a restart stops them
+        c.execute("UPDATE imports SET status = 'failed', error = 'Interrupted by a server restart' WHERE status = 'matching'")
+        c.execute("UPDATE import_rows SET status = 'error', error = 'Interrupted by a server restart' "
+                  "WHERE status IN ('pending', 'adding')")
     yield
 
 
@@ -61,6 +65,16 @@ class ExpertEdit(BaseModel):
     heading_name: str | None = Field(default=None, max_length=300)
     heading_institution: str | None = Field(default=None, max_length=300)
     justification: str | None = Field(default=None, max_length=10000)
+
+
+class ImportSearch(BaseModel):
+    q: str = Field(min_length=3, max_length=200)
+
+
+class ImportAdd(BaseModel):
+    # row number (as a string key) -> OpenAlex author id, or null to skip the row
+    choices: dict[str, str | None]
+    expert_discipline_id: int | None = None
 
 
 class RunIn(BaseModel):
@@ -177,6 +191,56 @@ def export_experts(did: int):
     data = _guard(experts.export_docx, did)
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     headers={"Content-Disposition": f'attachment; filename="experts-discipline-{did}.docx"'})
+
+
+# ---- bulk import ----
+
+@app.post("/api/imports")
+async def create_import(request: Request, filename: str = "register.xlsx"):
+    data = await request.body()
+    if not data or len(data) > 10 * 1024 * 1024:
+        raise HTTPException(400, "Upload an .xlsx file of at most 10 MB")
+    try:
+        return {"import_id": importer.create_import(filename[:200], data)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception:
+        raise HTTPException(400, "Could not read the file: is it an .xlsx workbook?")
+
+
+@app.get("/api/imports")
+def list_imports():
+    return {"results": db.list_imports()}
+
+
+@app.get("/api/imports/{import_id}")
+def get_import(import_id: int):
+    imp = db.get_import(import_id)
+    if imp is None:
+        raise HTTPException(404, "Import not found")
+    return imp
+
+
+@app.post("/api/imports/{import_id}/rows/{row_no}/search")
+def search_import_row(import_id: int, row_no: int, body: ImportSearch):
+    return {"candidates": _guard(importer.manual_search, import_id, row_no, body.q.strip())}
+
+
+@app.post("/api/imports/{import_id}/add")
+def add_import(import_id: int, body: ImportAdd):
+    choices: dict[int, str | None] = {}
+    for k, v in body.choices.items():
+        if not k.isdigit() or (v is not None and not (v.startswith("A") and v[1:].isdigit())):
+            raise HTTPException(422, "Invalid choice")
+        choices[int(k)] = v
+    _guard(importer.add_chosen, import_id, choices, body.expert_discipline_id)
+    return {"ok": True}
+
+
+@app.delete("/api/imports/{import_id}")
+def delete_import(import_id: int):
+    db.delete_import(import_id)
+    return {"ok": True}
 
 
 # ---- researchers ----

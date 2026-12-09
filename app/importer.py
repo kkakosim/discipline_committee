@@ -1,0 +1,249 @@
+"""Bulk import of researchers from an Excel register (e.g. the Greek register of external electors).
+
+Each row is matched to OpenAlex candidates; nothing is added to the pool until the user picks a
+candidate for a row and confirms.
+"""
+from __future__ import annotations
+
+import difflib
+import io
+import json
+import re
+import threading
+import time
+import traceback
+import unicodedata
+
+from . import db, experts, llm, openalex, service
+
+# Header text (normalized: no accents, upper case) -> field name. First match wins.
+COLUMNS = [
+    ("ΓΝΩΣΤΙΚΟ ΑΝΤΙΚΕΙΜΕΝΟ ΜΗΤΡΩΟΥ", "registry_subject"),
+    ("ΓΝΩΣΤΙΚΟ ΑΝΤΙΚΕΙΜΕΝΟ ΜΕΛΟΥΣ", "member_subject"),
+    ("Α/Α", "seq"),
+    ("ΕΠΩΝΥΜΟ", "surname"),
+    ("ΟΝΟΜΑ", "first_name"),
+    ("ΤΜΗΜΑ", "department"),
+    ("ΙΔΡΥΜΑ", "institution"),
+    ("ΒΑΘΜΙΔΑ", "rank"),
+    ("ΙΔΙΟ", "same_or_related"),
+    ("ΑΙΤΙΟΛΟΓΗΣΗ", "justification"),
+    ("ΦΕΚ", "fek"),
+    ("ΚΩΔΙΚΟΣ ΑΠΕΛΛΑ", "apella_code"),
+]
+MAX_ROWS = 500
+CANDIDATES_PER_ROW = 5
+
+
+def norm(s) -> str:
+    s = unicodedata.normalize("NFD", str(s or ""))
+    s = "".join(c for c in s if unicodedata.category(c) != "Mn")
+    return re.sub(r"\s+", " ", s).strip().upper()
+
+
+def _cell(v) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return re.sub(r"\s+", " ", str(v)).strip()
+
+
+def parse_excel(data: bytes) -> list[dict]:
+    """Rows of the first sheet that has a 'Επώνυμο' header. Merged cells in the registry-subject
+    column are carried down."""
+    from openpyxl import load_workbook
+
+    wb = load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+    for ws in wb.worksheets:
+        rows = list(ws.iter_rows(values_only=True))
+        for h, row in enumerate(rows[:40]):
+            if not any(norm(c) == "ΕΠΩΝΥΜΟ" for c in row):
+                continue
+            colmap: dict[int, str] = {}
+            for j, c in enumerate(row):
+                n = norm(c)
+                for key, field in COLUMNS:
+                    if n.startswith(key) and field not in colmap.values():
+                        colmap[j] = field
+                        break
+            out, last_registry = [], ""
+            for r in rows[h + 1 :]:
+                rec = {f: _cell(r[j]) if j < len(r) else "" for j, f in colmap.items()}
+                if rec.get("registry_subject"):
+                    last_registry = rec["registry_subject"]
+                elif last_registry:
+                    rec["registry_subject"] = last_registry
+                if not rec.get("surname"):
+                    continue
+                rec["row_no"] = len(out) + 1
+                out.append(rec)
+                if len(out) >= MAX_ROWS:
+                    break
+            return out
+    raise ValueError("No sheet with an 'Επώνυμο' (surname) column was found.")
+
+
+# ELOT 743 transliteration, used when Claude is unavailable.
+_DIGRAPHS = [("ΟΥ", "OU"), ("ΑΥ", "AV"), ("ΕΥ", "EV"), ("ΜΠ", "B"), ("ΝΤ", "NT"), ("ΓΚ", "GK"), ("ΓΓ", "NG")]
+_LETTERS = dict(zip("ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ",
+                    ["A", "V", "G", "D", "E", "Z", "I", "TH", "I", "K", "L", "M", "N", "X", "O", "P", "R", "S",
+                     "T", "Y", "F", "CH", "PS", "O"]))
+
+
+def elot(s: str) -> str:
+    s = norm(s).replace("Σ", "Σ")
+    for g, l in _DIGRAPHS:
+        s = s.replace(g, l)
+    out = "".join(_LETTERS.get(c, c) for c in s)
+    return out.title()
+
+
+def is_greek(s: str) -> bool:
+    return any("Ͱ" <= c <= "Ͽ" for c in s)
+
+
+def _ratio(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, norm(a), norm(b)).ratio()
+
+
+def score_candidate(cand: dict, names: list[str], institution_en: str, institution_raw: str) -> float:
+    """0..1: how well an OpenAlex author fits a register row."""
+    cand_names = [cand.get("name") or "", *(cand.get("alternative_names") or [])]
+    name_s = 0.0
+    for v in names:
+        vs = norm(v).split()
+        for cn in cand_names:
+            cs = norm(cn).split()
+            if not vs or not cs:
+                continue
+            surname = max(_ratio(vs[-1], c) for c in cs)          # surname anywhere in the candidate name
+            first = max((_ratio(vs[0], c) if len(c) > 1 else (1.0 if vs[0][0] == c[0] else 0.0)) for c in cs)
+            name_s = max(name_s, 0.65 * surname + 0.35 * first)
+    insts = [i for i in (cand.get("institutions") or []) + (cand.get("past_institutions") or []) if i]
+    inst_s = 0.0
+    for target in (institution_en, institution_raw):
+        if target and insts:
+            inst_s = max(inst_s, max(_ratio(target, i) for i in insts))
+            t = set(norm(target).split()) - {"UNIVERSITY", "OF", "THE", "COLLEGE", "INSTITUTE"}
+            if t and any(t <= set(norm(i).split()) for i in insts):
+                inst_s = 1.0
+    activity = min(1.0, (cand.get("works_count") or 0) / 30)
+    return round(0.55 * name_s + 0.35 * inst_s + 0.10 * activity, 3)
+
+
+def find_candidates(names: list[str], institution_en: str, institution_raw: str) -> list[dict]:
+    seen: dict[str, dict] = {}
+    for q in names[:4]:
+        try:
+            for c in openalex.search_authors(q, limit=8):
+                seen.setdefault(c["id"], c)
+        except openalex.OpenAlexError:
+            continue
+    ranked = sorted(seen.values(), key=lambda c: score_candidate(c, names, institution_en, institution_raw), reverse=True)
+    out = []
+    for c in ranked[:CANDIDATES_PER_ROW]:
+        c = {**c, "match_score": score_candidate(c, names, institution_en, institution_raw)}
+        try:
+            c["top_works"] = openalex.top_works(c["id"])
+        except openalex.OpenAlexError:
+            c["top_works"] = []
+        out.append(c)
+    if out and out[0]["match_score"] >= 0.75 and (len(out) == 1 or out[0]["match_score"] - out[1]["match_score"] >= 0.1):
+        out[0]["suggested"] = True
+    return out
+
+
+# ---------- import jobs ----------
+
+def create_import(filename: str, data: bytes) -> int:
+    rows = parse_excel(data)
+    if not rows:
+        raise ValueError("The sheet has a header but no researcher rows.")
+    import_id = db.create_import(filename, rows)
+    threading.Thread(target=_match_all, args=(import_id,), daemon=True).start()
+    return import_id
+
+
+def _match_all(import_id: int) -> None:
+    try:
+        rows = db.get_import(import_id)["rows"]
+        brief = [{"row_no": r["row_no"], "surname": r["data"].get("surname"), "first_name": r["data"].get("first_name"),
+                  "department": r["data"].get("department"), "institution": r["data"].get("institution")} for r in rows]
+        try:
+            spell = llm.latin_spellings(brief)
+        except llm.LLMError:
+            spell = {}
+        for r in rows:
+            d, n = r["data"], r["row_no"]
+            try:
+                s = spell.get(n)
+                full = f"{d.get('first_name', '')} {d.get('surname', '')}".strip()
+                names = list(s.latin_names) if s else []
+                fallback = f"{elot(d.get('first_name', ''))} {elot(d.get('surname', ''))}".strip() if is_greek(full) else full.title()
+                if fallback not in names:
+                    names.append(fallback)
+                inst_en = s.institution_en if s else ""
+                cands = find_candidates(names, inst_en, d.get("institution", ""))
+                db.update_import_row(import_id, n, status="ready", variants_json=names, candidates_json=cands,
+                                     institution_en=inst_en)
+            except Exception as e:
+                traceback.print_exc()
+                db.update_import_row(import_id, n, status="error", error=str(e))
+        db.update_import(import_id, status="ready")
+    except Exception as e:
+        traceback.print_exc()
+        db.update_import(import_id, status="failed", error=str(e))
+
+
+def manual_search(import_id: int, row_no: int, q: str) -> list[dict]:
+    imp = db.get_import(import_id)
+    row = next((r for r in imp["rows"] if r["row_no"] == row_no), None) if imp else None
+    if row is None:
+        raise service.NotFound("Import row not found")
+    names = [q] + list(row.get("variants") or [])
+    seen = {c["id"]: c for c in openalex.search_authors(q, limit=10)}
+    cands = sorted(seen.values(), key=lambda c: score_candidate(c, names, row.get("institution_en") or "",
+                                                                 row["data"].get("institution", "")), reverse=True)
+    for c in cands[:CANDIDATES_PER_ROW]:
+        c["match_score"] = score_candidate(c, names, row.get("institution_en") or "", row["data"].get("institution", ""))
+        try:
+            c["top_works"] = openalex.top_works(c["id"])
+        except openalex.OpenAlexError:
+            c["top_works"] = []
+    cands = cands[:CANDIDATES_PER_ROW]
+    db.update_import_row(import_id, row_no, status="ready", candidates_json=cands, error=None)
+    return cands
+
+
+def add_chosen(import_id: int, choices: dict[int, str | None], expert_discipline_id: int | None) -> None:
+    """choices: row_no -> OpenAlex author id, or None to skip the row. Runs in the background."""
+    imp = db.get_import(import_id)
+    if imp is None:
+        raise service.NotFound("Import not found")
+    if expert_discipline_id is not None:
+        service.get_discipline(expert_discipline_id)
+    rows = {r["row_no"]: r for r in imp["rows"]}
+    for n, aid in choices.items():
+        if n in rows:
+            db.update_import_row(import_id, n, status="adding" if aid else "skipped", chosen_author_id=aid, error=None)
+    threading.Thread(target=_add_all, args=(import_id, choices, rows, expert_discipline_id), daemon=True).start()
+
+
+def _add_all(import_id: int, choices: dict[int, str | None], rows: dict, expert_did: int | None) -> None:
+    for n, aid in choices.items():
+        if not aid or n not in rows:
+            continue
+        d = rows[n]["data"]
+        try:
+            service.add_to_pool(aid)
+            if d.get("member_subject"):
+                db.set_apella_field(aid, d["member_subject"])
+            db.set_author_metadata(aid, {k: v for k, v in d.items() if k != "row_no" and v})
+            # Register rows marked 'Ι' (same subject) can be marked as experts of a chosen discipline.
+            if expert_did is not None and norm(d.get("same_or_related", "")) in ("Ι", "I"):
+                experts.mark(expert_did, aid)
+            db.update_import_row(import_id, n, status="added")
+        except Exception as e:
+            traceback.print_exc()
+            db.update_import_row(import_id, n, status="error", error=f"Could not add: {e}")

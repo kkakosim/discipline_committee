@@ -79,6 +79,25 @@ CREATE TABLE IF NOT EXISTS discipline_experts (
     updated_at REAL NOT NULL,
     PRIMARY KEY (discipline_id, author_id)
 );
+CREATE TABLE IF NOT EXISTS imports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    filename TEXT NOT NULL,
+    status TEXT NOT NULL,            -- matching | ready | failed
+    error TEXT,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS import_rows (
+    import_id INTEGER NOT NULL,
+    row_no INTEGER NOT NULL,
+    data_json TEXT NOT NULL,
+    status TEXT NOT NULL,            -- pending | ready | error | adding | added | skipped
+    variants_json TEXT,
+    institution_en TEXT,
+    candidates_json TEXT,
+    chosen_author_id TEXT,
+    error TEXT,
+    PRIMARY KEY (import_id, row_no)
+);
 CREATE TABLE IF NOT EXISTS baseline_notes (
     run_id INTEGER NOT NULL,
     baseline_author_id TEXT NOT NULL,
@@ -112,6 +131,8 @@ def connect():
                 conn.execute("ALTER TABLE authors ADD COLUMN added_at REAL")
             if "apella_field" not in cols:
                 conn.execute("ALTER TABLE authors ADD COLUMN apella_field TEXT")
+            if "metadata_json" not in cols:
+                conn.execute("ALTER TABLE authors ADD COLUMN metadata_json TEXT")
             d_cols = {r[1] for r in conn.execute("PRAGMA table_info(disciplines)")}
             for col in ("greek_summary_json TEXT", "greek_summary_key TEXT"):
                 if col.split()[0] not in d_cols:
@@ -156,11 +177,16 @@ def list_pool() -> list[dict]:
     with connect() as c:
         rows = c.execute(
             "SELECT a.profile_json, a.works_fetched_at, a.added_at, "
-            "(SELECT COUNT(*) FROM works w WHERE w.author_id = a.id) AS n, a.apella_field "
+            "(SELECT COUNT(*) FROM works w WHERE w.author_id = a.id) AS n, a.apella_field, a.metadata_json "
             "FROM authors a WHERE a.in_pool = 1 ORDER BY a.added_at"
         ).fetchall()
     return [{**json.loads(r[0]), "works_fetched_at": r[1], "added_at": r[2], "cached_papers": r[3],
-             "apella_field": r[4]} for r in rows]
+             "apella_field": r[4], "register": json.loads(r[5]) if r[5] else None} for r in rows]
+
+
+def set_author_metadata(author_id: str, meta: dict) -> None:
+    with connect() as c:
+        c.execute("UPDATE authors SET metadata_json = ? WHERE id = ?", (json.dumps(meta, ensure_ascii=False), author_id))
 
 
 def set_apella_field(author_id: str, text: str | None) -> None:
@@ -412,3 +438,65 @@ def list_experts(did: int) -> list[dict]:
         d["edited"] = bool(d["edited"])
         out.append(d)
     return out
+
+
+# ---------- bulk imports ----------
+
+def create_import(filename: str, rows: list[dict]) -> int:
+    with connect() as c:
+        iid = c.execute("INSERT INTO imports (filename, status, created_at) VALUES (?, 'matching', ?)",
+                        (filename, time.time())).lastrowid
+        c.executemany("INSERT INTO import_rows (import_id, row_no, data_json, status) VALUES (?, ?, ?, 'pending')",
+                      [(iid, r["row_no"], json.dumps(r, ensure_ascii=False)) for r in rows])
+    return iid
+
+
+def update_import(import_id: int, **fields) -> None:
+    sets = ", ".join(f"{k} = ?" for k in fields)
+    with connect() as c:
+        c.execute(f"UPDATE imports SET {sets} WHERE id = ?", (*fields.values(), import_id))
+
+
+def update_import_row(import_id: int, row_no: int, **fields) -> None:
+    for k in ("variants_json", "candidates_json"):
+        if k in fields and not isinstance(fields[k], (str, type(None))):
+            fields[k] = json.dumps(fields[k], ensure_ascii=False)
+    sets = ", ".join(f"{k} = ?" for k in fields)
+    with connect() as c:
+        c.execute(f"UPDATE import_rows SET {sets} WHERE import_id = ? AND row_no = ?", (*fields.values(), import_id, row_no))
+
+
+def get_import(import_id: int) -> dict | None:
+    with connect() as c:
+        imp = c.execute("SELECT * FROM imports WHERE id = ?", (import_id,)).fetchone()
+        if not imp:
+            return None
+        rows = c.execute("SELECT * FROM import_rows WHERE import_id = ? ORDER BY row_no", (import_id,)).fetchall()
+        pool = {r[0] for r in c.execute("SELECT id FROM authors WHERE in_pool = 1")}
+    out = dict(imp)
+    out["rows"] = []
+    for r in rows:
+        d = dict(r)
+        d["data"] = json.loads(d.pop("data_json"))
+        d["variants"] = json.loads(d.pop("variants_json")) if d.get("variants_json") else []
+        d["candidates"] = json.loads(d.pop("candidates_json")) if d.get("candidates_json") else []
+        for cand in d["candidates"]:
+            cand["in_pool"] = cand["id"] in pool
+        out["rows"].append(d)
+    return out
+
+
+def list_imports(limit: int = 20) -> list[dict]:
+    with connect() as c:
+        rows = c.execute(
+            "SELECT i.id, i.filename, i.status, i.created_at, "
+            "(SELECT COUNT(*) FROM import_rows r WHERE r.import_id = i.id), "
+            "(SELECT COUNT(*) FROM import_rows r WHERE r.import_id = i.id AND r.status = 'added') "
+            "FROM imports i ORDER BY i.id DESC LIMIT ?", (limit,)).fetchall()
+    return [{"id": r[0], "filename": r[1], "status": r[2], "created_at": r[3], "rows": r[4], "added": r[5]} for r in rows]
+
+
+def delete_import(import_id: int) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM import_rows WHERE import_id = ?", (import_id,))
+        c.execute("DELETE FROM imports WHERE id = ?", (import_id,))

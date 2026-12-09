@@ -19,7 +19,7 @@ OPENALEX_AUTHOR_RE = re.compile(r"\b(A\d{4,})\b", re.I)
 
 AUTHOR_FIELDS = (
     "id,display_name,orcid,works_count,cited_by_count,"
-    "last_known_institutions,topics,display_name_alternatives"
+    "last_known_institutions,topics,display_name_alternatives,affiliations"
 )
 WORK_FIELDS = (
     "id,doi,title,publication_year,cited_by_count,type,"
@@ -74,6 +74,9 @@ def summarize_author(a: dict) -> dict:
         "institutions": [i.get("display_name") for i in insts if i.get("display_name")],
         "top_topics": [t.get("display_name") for t in (a.get("topics") or [])[:5]],
         "alternative_names": (a.get("display_name_alternatives") or [])[:5],
+        # Every institution OpenAlex has seen the author at, most recent first.
+        "past_institutions": [((x.get("institution") or {}).get("display_name") or "")
+                              for x in (a.get("affiliations") or [])][:15],
     }
 
 
@@ -199,3 +202,11 @@ def discover_authors(queries: list[tuple[str, float]], since_year: int, limit: i
             out.append({**profiles[aid], "discover_score": round(scores[aid], 3),
                         "matching_papers": sum(hits[aid].values())})
     return out
+
+
+def top_works(author_id: str, n: int = 2) -> list[dict]:
+    """The author's n most cited works (title, year), for telling namesakes apart."""
+    data = _get_with("/works", {"filter": f"author.id:{author_id}", "sort": "cited_by_count:desc",
+                                "per-page": n, "select": "id,title,publication_year,cited_by_count"})
+    return [{"title": w.get("title"), "year": w.get("publication_year"), "cited_by_count": w.get("cited_by_count")}
+            for w in data.get("results", []) if w.get("title")]
