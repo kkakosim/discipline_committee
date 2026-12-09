@@ -419,9 +419,10 @@ def classify_papers(field_text: str, papers: list[dict]) -> dict[str, str]:
     return merge_verdicts(papers, answers)
 
 
-def counted_ids(verdicts: dict[str, str]) -> set[str]:
-    """Papers counted as work in the subject: "core", plus "adjacent" when LEGAL_SHARE_BASIS=broad."""
-    ok = ("core", "adjacent") if settings.legal_share_basis == "broad" else ("core",)
+def counted_ids(verdicts: dict[str, str], basis: str | None = None) -> set[str]:
+    """Papers counted as work in the subject: "core", plus "adjacent" when the basis (the discipline's, else
+    LEGAL_SHARE_BASIS) is broad."""
+    ok = ("core", "adjacent") if (basis or settings.legal_share_basis) == "broad" else ("core",)
     return {i for i, v in verdicts.items() if v in ok}
 
 

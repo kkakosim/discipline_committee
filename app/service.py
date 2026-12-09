@@ -156,6 +156,7 @@ def get_discipline(did: int) -> dict:
     d["weights_effective"], d["weights_default"] = discipline_weights(d), default_weights()
     d["subagg_effective"], d["subagg_default"] = discipline_subagg(d), default_subagg()
     d["identity_mode_effective"], d["identity_mode_default"] = identity_mode(d), settings.identity_mode
+    d["legal_basis_effective"], d["legal_basis_default"] = legal_basis(d), settings.legal_share_basis
     return d
 
 
@@ -459,6 +460,31 @@ def backfill_parent_checks(d: dict, apellas: list[str]) -> None:
                 _parent_pending.discard(tag)
     if todo:
         _executor.submit(run)
+
+
+def legal_basis(d: dict) -> str:
+    """Which papers count for the legal 50% test and the extensive record: core, or broad (core + adjacent)."""
+    b = (d.get("legal_basis") or settings.legal_share_basis or "broad").lower()
+    return b if b in ("core", "broad") else "broad"
+
+
+def set_legal_basis(did: int, basis: str | None) -> dict:
+    if basis is not None and basis not in ("core", "broad"):
+        raise NotFound(f"Unknown basis: {basis}")
+    get_discipline(did)
+    db.set_legal_basis(did, basis)
+    return get_discipline(did)
+
+
+def legal_counts(d: dict, stats: dict, total: int | None) -> tuple[int | None, float | None]:
+    """Papers in the subject and their share under the discipline's basis, from the stored core/adjacent counts
+    (older results without them keep their stored numbers)."""
+    core, adj = stats.get("core_publications"), stats.get("adjacent_publications")
+    if core is None:
+        return stats.get("in_field_publications"), stats.get("in_field_percent")
+    n = core + ((adj or 0) if legal_basis(d) == "broad" else 0)
+    denom = stats.get("classified_publications") or total or 0
+    return n, (round(100 * n / denom) if denom else stats.get("in_field_percent"))
 
 
 def same_field_for(d: dict, aid: str, fm: dict | None, fallback: bool | None,
@@ -1073,8 +1099,9 @@ def legal_for(result: dict, d: dict, kinds: dict[str, str] | None = None, overri
     kind = (kinds if kinds is not None else {aid: db.get_elector_type(d["id"], aid)}).get(aid)
     fm = formal_match(d, apella, compute=False)
     same_field, basis, note = same_field_for(d, aid, fm, li["same_scientific_field"], overrides)
-    out = legal.determine(kind, apella, d["title"], li["in_field_publications"], li["in_field_percent"], same_field,
-                          identity_basis(d, apella, fm), basis, note)
+    n, pct = legal_counts(d, li, ((result.get("result") or {}).get("method") or {}).get("papers_considered"))
+    out = legal.determine(kind, apella, d["title"], n, pct, same_field,
+                          identity_basis(d, apella, fm), basis, note, legal_basis(d))
     out["formal"] = fm
     out["core_publications"], out["adjacent_publications"] = li.get("core_publications"), li.get("adjacent_publications")
     out["same_field_reason"] = fm["reason"] if fm else li.get("same_field_reason")

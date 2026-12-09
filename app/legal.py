@@ -51,7 +51,8 @@ IDENTITY_BASIS = {"literal": "the same wording", "translation": "the same title 
 def determine(elector_type: str | None, apella: str | None, discipline_title: str,
               in_field_publications: int | None, in_field_percent: float | None,
               same_scientific_field: bool | None, identity_basis: str | None = None,
-              same_field_basis: str | None = None, same_field_note: str | None = None) -> dict:
+              same_field_basis: str | None = None, same_field_note: str | None = None,
+              share_basis: str | None = None) -> dict:
     """The legal path, with the facts behind it. Counts come from the paper classification.
     identity_basis: why the subject counts as identical under the discipline's identity rule ("literal",
     "translation" or "near"), or None; when not given, only literal identity counts."""
@@ -106,7 +107,7 @@ def determine(elector_type: str | None, apella: str | None, discipline_title: st
         "qualifies": path in ("identity", "internal_50", "external_field"),
         "elector_type": elector_type or None, "apella_field": apella or None, "literal_identity": identity, "identity_basis": identity_basis,
         "in_field_publications": in_field_publications, "in_field_percent": in_field_percent,
-        "share_basis": settings.legal_share_basis,
+        "share_basis": share_basis or settings.legal_share_basis,
         "extensive_record": extensive, "extensive_min_papers": settings.extensive_min_papers,
         "same_scientific_field": same_scientific_field, "same_field_basis": same_field_basis, "same_field_note": same_field_note,
     }

@@ -178,7 +178,7 @@ function legalDetail(l, aid) {
   return `<div class="legal"><b>Legal criteria:</b> ${esc(l.label)} <span class="meta">(${esc(l.label_el)})</span>${l.reason ? `<div><b>Why:</b> ${esc(l.reason)}</div>` : ""}<ul>
     <li>Elector type: ${esc(l.elector_type === "internal" ? "internal (member of the department)" : l.elector_type === "external" ? "external" : "not set")}</li>
     <li>APELLA subject: ${l.apella_field ? "«" + esc(l.apella_field) + "»" + (l.literal_identity ? `, counts as identical to the discipline (${esc({ literal: "same wording", translation: "same title, translated", near: "near-identical wording" }[l.identity_basis] || "same wording")})` : ", does not count as identical to the discipline") : "not entered"}</li>
-    <li>Papers counted in the discipline: ${l.in_field_publications} (${l.in_field_percent}% of the papers checked)${l.core_publications != null ? ` · ${l.core_publications} core, ${l.adjacent_publications} adjacent; counting ${l.share_basis === "broad" ? "core + adjacent" : "core only"}` : ""}${l.extensive_record ? "" : ` · fewer than ${l.extensive_min_papers}, so not an extensive record`}</li>
+    <li>Papers counted in the discipline: ${l.in_field_publications} (${l.in_field_percent}% of the papers checked)${l.core_publications != null ? ` · ${l.core_publications} core, ${l.adjacent_publications} adjacent; this discipline counts ${l.share_basis === "broad" ? "core + adjacent" : "core only"}` : ""}${l.extensive_record ? "" : ` · fewer than ${l.extensive_min_papers}, so not an extensive record`}</li>
     <li>Same scientific field: ${yes(l.same_scientific_field)}${sfBasis ? ` <span class="meta">(${esc(sfBasis)}${l.same_field_note ? ": " + esc(l.same_field_note) : ""})</span>` : ""}${l.same_field_reason ? " · " + esc(l.same_field_reason) : ""}${override}</li>
     ${l.stale ? `<li class="warn">The APELLA subject changed after this assessment: re-score or regenerate to update the same-field judgment.</li>` : ""}</ul></div>`;
 }
@@ -285,6 +285,8 @@ async function showDiscipline(id, runId) {
             <option value="translation">the title, word for word or translated (e.g. Greek ↔ English)</option>
             <option value="near">the title or near-identical wording (one qualifier more or less)</option>
           </select><span id="idMsg"></span></div>
+        <div class="row meta" style="margin-top:4px" title="Papers counted for the legal 50% test (internal electors) and the extensive record (external electors). For a discipline defined by its method (e.g. experimental), count core papers only.">Papers counted as work in the subject (legal tests):
+          <select id="lbMode" class="ro"><option value="core">core papers only</option><option value="broad">core + adjacent papers</option></select><span id="lbMsg"></span></div>
         <div class="err" id="anErr"></div>
       </div>
     </section>
@@ -376,6 +378,11 @@ async function showDiscipline(id, runId) {
   };
   $("subEditBtn").onclick = () => editSubareas(d, subareas);
   $("rankDet").ontoggle = () => { state.rankOpen = $("rankDet").open; };
+  $("lbMode").value = d.legal_basis_effective;
+  $("lbMode").onchange = async () => {
+    try { await api(`/api/disciplines/${d.id}/legal_basis`, { method: "PUT", json: { basis: $("lbMode").value } }); $("lbMsg").textContent = " Saved."; if (state.run) loadRun(state.run.id); }
+    catch (e) { $("lbMsg").textContent = " " + e.message; }
+  };
   $("idMode").value = d.identity_mode_effective;
   $("idMode").onchange = async () => {
     try { await api(`/api/disciplines/${d.id}/identity_mode`, { method: "PUT", json: { mode: $("idMode").value } });

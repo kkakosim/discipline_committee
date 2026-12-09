@@ -992,3 +992,21 @@ def test_parent_subject_and_override_for_externals(env):
     finally:
         FORMAL[0] = {"relation": "same_field", "core_coverage": 42}
         PARENT[0] = False
+
+
+def test_legal_basis_per_discipline(env):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    c.post("/api/pool", json={"author_id": "A1"})
+    c.put(f"/api/disciplines/{d['id']}/authors/A1/elector_type", json={"elector_type": "internal"})
+    run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+    lg = run["ranking"][0]["legal"]
+    assert (lg["in_field_publications"], lg["in_field_percent"], lg["share_basis"]) == (2, 100, "broad")
+    judges = calls_by_kind["judge"]
+    assert c.put(f"/api/disciplines/{d['id']}/legal_basis", json={"basis": "core"}).json()["legal_basis"] == "core"
+    lg = c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["legal"]
+    assert (lg["in_field_publications"], lg["in_field_percent"], lg["share_basis"]) == (1, 50, "core")
+    assert calls_by_kind["judge"] == judges                     # no new AI calls
+    assert c.put(f"/api/disciplines/{d['id']}/legal_basis", json={"basis": "x"}).status_code == 404

@@ -179,7 +179,7 @@ def connect():
                 conn.execute("UPDATE authors SET elector_type = NULL WHERE id = ?", (aid,))
             d_cols = {r[1] for r in conn.execute("PRAGMA table_info(disciplines)")}
             for col in ("greek_summary_json TEXT", "greek_summary_key TEXT", "weights_json TEXT", "screen_json TEXT", "subagg_json TEXT",
-                        "subareas_manual_json TEXT", "identity_mode TEXT"):
+                        "subareas_manual_json TEXT", "identity_mode TEXT", "legal_basis TEXT"):
                 if col.split()[0] not in d_cols:
                     conn.execute(f"ALTER TABLE disciplines ADD COLUMN {col}")
             f_cols = {r[1] for r in conn.execute("PRAGMA table_info(formal_matches)")}
@@ -318,6 +318,11 @@ def set_formal_same_title(did: int, text_key: str, apella_norm: str, same_title:
     with connect() as c:
         c.execute("UPDATE formal_matches SET same_title = ? WHERE discipline_id = ? AND text_key = ? AND apella_norm = ?",
                   (int(same_title), did, text_key, apella_norm))
+
+
+def set_legal_basis(did: int, basis: str | None) -> None:
+    with connect() as c:
+        c.execute("UPDATE disciplines SET legal_basis = ? WHERE id = ?", (basis, did))
 
 
 def set_identity_mode(did: int, mode: str | None) -> None:

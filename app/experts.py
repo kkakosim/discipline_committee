@@ -76,7 +76,7 @@ def generate(did: int, author_id: str) -> None:
         if not works:
             raise service.NotFound("No papers found for this researcher in OpenAlex.")
         verdicts = llm.classify_papers(_field_text(d), works)
-        in_field = llm.counted_ids(verdicts)
+        in_field = llm.counted_ids(verdicts, service.legal_basis(d))
         stats = compute_stats(works, in_field, author)
         stats["core_publications"] = sum(1 for v in verdicts.values() if v == "core")
         stats["adjacent_publications"] = sum(1 for v in verdicts.values() if v == "adjacent")
@@ -132,8 +132,9 @@ def legal_for(e: dict, d: dict) -> dict | None:
         return None
     fm = service.formal_match(d, e.get("apella_field"), compute=False)
     same, basis, note = service.same_field_for(d, e["author_id"], fm, st.get("same_scientific_field"))
-    out = legal.determine(e.get("elector_type"), e.get("apella_field"), d["title"], st["in_field_publications"],
-                          st["in_field_percent"], same, service.identity_basis(d, e.get("apella_field"), fm), basis, note)
+    n, pct = service.legal_counts(d, st, st.get("total_publications"))
+    out = legal.determine(e.get("elector_type"), e.get("apella_field"), d["title"], n, pct, same,
+                          service.identity_basis(d, e.get("apella_field"), fm), basis, note, service.legal_basis(d))
     out["formal"] = fm
     out["core_publications"], out["adjacent_publications"] = st.get("core_publications"), st.get("adjacent_publications")
     out["stale"] = "apella_used" in st and (e.get("apella_field") or None) != st["apella_used"]
@@ -145,7 +146,7 @@ def inputs_key(d: dict, author_id: str) -> str:
     counting basis. A text written from other inputs is shown as outdated."""
     import hashlib
     raw = "\n".join([d["key"], db.get_apella_field(author_id) or "", db.get_elector_type(d["id"], author_id) or "",
-                      service.settings.legal_share_basis])
+                      service.legal_basis(d)])
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 

@@ -193,6 +193,15 @@ def set_subagg(did: int, body: SubaggIn | None = None):
     return _guard(service.get_discipline, did)["subagg_effective"]
 
 
+class LegalBasisIn(BaseModel):
+    basis: str | None = None   # core | broad; None: LEGAL_SHARE_BASIS from .env
+
+
+@app.put("/api/disciplines/{did}/legal_basis")
+def put_legal_basis(did: int, body: LegalBasisIn):
+    return {"legal_basis": _guard(service.set_legal_basis, did, body.basis)["legal_basis_effective"]}
+
+
 class IdentityIn(BaseModel):
     mode: str | None = None   # literal | translation | near; None: the .env default
 
