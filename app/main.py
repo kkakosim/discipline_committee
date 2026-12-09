@@ -135,7 +135,8 @@ def status(request: Request):
     return {"auth_required": auth.enabled(), "can_edit": auth.valid(request.cookies.get(auth.COOKIE)),"model": service.settings.claude_model, "models": {t: service.settings.model_for(t) for t in TASKS},
             "claude_key_configured": service.settings.llm_available,
             "openalex_key_configured": bool(service.settings.openalex_api_key), "ai_weight": service.settings.ai_weight,
-            "colors": {"red_below": service.settings.color_red_below, "green_from": service.settings.color_green_from}}
+            "colors": {"red_below": service.settings.color_red_below, "green_from": service.settings.color_green_from},
+            "busy": service.busy()}
 
 
 class SettingsIn(BaseModel):

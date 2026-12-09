@@ -203,6 +203,26 @@ server. To restore: stop the service, copy a backup over `cache.sqlite3`, remove
 
 ## 7. Updating the deployment
 
+**The quick way: `scripts/deploy-update.sh`.** It does everything below in one go and rolls back by
+itself if the new version does not start. Keep a copy in the matcher user's folder (here
+`/home/matcher`; it uses absolute paths, so it runs from anywhere) and run it as your sudo user:
+
+```bash
+sudo install -o matcher -g matcher -m 755 /opt/discipline_committee/app-src/scripts/deploy-update.sh /home/matcher/
+/home/matcher/deploy-update.sh                          # update
+/home/matcher/deploy-update.sh --rollback               # back to the code from before the last update
+/home/matcher/deploy-update.sh --rollback --restore-db  # ... and the database copy taken before it
+```
+
+It refuses to update while a ranking, screening, import or expert text is running (`--force`
+interrupts them), refuses if files in the checkout were edited on the server, backs up the database
+to `backups/pre-update-<date>.sqlite3`, remembers the previous commit in `backups/last-update.state`,
+pulls with fast-forward only, installs the packages, restarts the service and waits for
+`/api/status`. Running it again when nothing is new does nothing. Re-copy it after an update if
+the script itself changed.
+
+The same steps by hand:
+
 Run these as your sudo user (`kkakosim`). Every command uses absolute paths and runs as `matcher`
 where it touches the app, so you never need to `cd` into `/opt/discipline_committee`.
 
