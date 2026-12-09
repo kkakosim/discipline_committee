@@ -183,6 +183,7 @@ function bindElectorSelects(root, after) {
     ev.stopPropagation();
     try { await api(`/api/disciplines/${state.disc.id}/authors/${sel.dataset.etype}/elector_type`, { method: "PUT", json: { elector_type: sel.value || null } });
       const it = sel.closest("[data-item]"); if (it) it.dataset.etypeV = sel.value || "none";
+      if (state.disc?.elector_types) state.disc.elector_types[sel.dataset.etype] = sel.value || null;
       after && after(); }
     catch (e) { alertInline(sel.parentNode, e.message); }
   });
@@ -463,6 +464,15 @@ function expertOnlyRow(e, n) {
     <tr class="detail" data-id="${esc(e.author_id)}" ${state.open.has(e.author_id) ? "" : "hidden"}><td></td><td colspan="3">${expertPanel(e)}</td></tr></tbody>`;
 }
 
+// A shortlist member with no score in the shown ranking (e.g. imported, not ranked yet).
+function memberRow(p, n) {
+  const kind = (state.disc?.elector_types || {})[p.id] || null;
+  return `<tbody ${itemAttrs(p.name, [p.alternative_names || [], p.institutions || [], p.past_institutions || [], p.apella_field], 200000 + n, false, kind)}>
+    <tr><td>–</td>
+      <td><b>${esc(p.name)}</b><div class="rowctl">${expertToggle(p.id)}${electorSelect(p.id, kind)}<button class="btn sec small ed" style="margin-left:6px" data-unlist="${esc(p.id)}" title="Take off this discipline's shortlist (stays in the pool)">Remove from list</button></div>
+        <div class="meta">${esc((p.institutions || [])[0] || "")}${p.apella_field ? " · ΑΠΕΛΛΑ: " + esc(p.apella_field) : ""} · ${p.cached_papers ?? "?"} papers · <i>not yet ranked</i></div></td><td></td><td></td></tr></tbody>`;
+}
+
 function bindExpertCards(did) {
   $("runBody").querySelectorAll(".expert").forEach(card => {
     const aid = card.dataset.aid;
@@ -512,7 +522,8 @@ function renderScreen() {
     <div class="banner"><b>Funnel:</b> pool ${c.pool} → passed the free step ${c.stage0} → rated ${c.ai_rated} → suggested ${c.suggested} → <b>your selection ${sel.size}</b>.
       ${sc.current ? "" : ` <span class="err">The discipline text changed since this screening: screen again.</span>`}
       <div class="meta">Screened ${fmtDate(sc.screened_at)}. ${sc.shortlist ? `Shortlist confirmed ${fmtDate(sc.shortlist.confirmed_at)} (${sc.shortlist.author_ids.length}).` : "No shortlist confirmed yet."}</div></div>
-    <div class="row" style="margin:6px 0"><button class="btn small" id="slSave">Confirm shortlist (${sel.size})</button><button class="btn sec small" id="slSug">Select suggested</button><button class="btn sec small" id="slNone">Clear selection</button>${sc.shortlist ? `<button class="btn sec small" id="slClear">Drop the shortlist</button>` : ""}<span class="meta" id="slMsg"></span></div>
+    ${sc.not_screened ? `<div class="meta warn">${sc.not_screened} researchers in the pool were added after this screening: press <b>Screen pool</b> again to include them. Those already on the shortlist stay on it when you confirm here.</div>` : ""}
+    <div class="row" style="margin:6px 0"><button class="btn small" id="slSave">Confirm shortlist (${new Set([...sel, ...((sc.shortlist ? sc.shortlist.author_ids : []).filter(a => !sc.rows.some(r => r.author_id === a)))]).size})</button><button class="btn sec small" id="slSug">Add suggested</button><button class="btn sec small" id="slNone">Untick all screened</button>${sc.shortlist ? `<button class="btn sec small" id="slClear">Drop the shortlist</button>` : ""}<span class="meta" id="slMsg"></span></div>
     ${listControls("scr", "By screening")}
     <div style="max-height:420px; overflow:auto"><table id="scrTable"><thead><tr><th></th><th>Researcher</th><th title="Similarity of the papers to the subareas (free)">Papers</th><th title="Formal title (APELLA) match">Title</th><th title="Rating of the profile by the cheapest model">Rating</th></tr></thead>
     ${sc.rows.map((r, i) => `<tbody ${itemAttrs(r.name, [r.institution, r.apella_field], i)}><tr>
@@ -521,10 +532,14 @@ function renderScreen() {
       <td>${v(r.similarity)}</td><td>${v(r.formal)}</td>
       <td>${r.ai == null ? `<span class="meta">${r.stage0 ? "–" : "not sent"}</span>` : `${r.ai}<div class="meta">${esc(r.ai_reason || "")}</div>`}</td></tr></tbody>`).join("")}</table></div>`;
   bindListControls("scr", () => $("scrTable"));
-  $("scrBody").querySelectorAll("[data-sl]").forEach(cb => cb.onchange = () => { cb.checked ? sel.add(cb.dataset.sl) : sel.delete(cb.dataset.sl); $("slSave").textContent = `Confirm shortlist (${sel.size})`; });
-  $("slSug").onclick = () => { state.scrSel = new Set(sc.rows.filter(r => r.suggested).map(r => r.author_id)); renderScreen(); };
-  $("slNone").onclick = () => { state.scrSel = new Set(); renderScreen(); };
-  $("slSave").onclick = async () => { await api(`/api/disciplines/${state.disc.id}/shortlist`, { method: "PUT", json: { author_ids: [...sel] } }); state.scrSel = null; showDiscipline(state.disc.id, state.run?.id); };
+  $("scrBody").querySelectorAll("[data-sl]").forEach(cb => cb.onchange = () => { cb.checked ? sel.add(cb.dataset.sl) : sel.delete(cb.dataset.sl); $("slSave").textContent = `Confirm shortlist (${new Set([...sel, ...keep]).size})`; });
+  // The table covers only the researchers screened; shortlist members added later (by import or by hand)
+  // are kept when the shortlist is confirmed here.
+  const screened = new Set(sc.rows.map(r => r.author_id));
+  const keep = (sc.shortlist ? sc.shortlist.author_ids : []).filter(a => !screened.has(a));
+  $("slSug").onclick = () => { sc.rows.filter(r => r.suggested).forEach(r => sel.add(r.author_id)); renderScreen(); };
+  $("slNone").onclick = () => { sc.rows.forEach(r => sel.delete(r.author_id)); renderScreen(); };
+  $("slSave").onclick = async () => { await api(`/api/disciplines/${state.disc.id}/shortlist`, { method: "PUT", json: { author_ids: [...new Set([...sel, ...keep])] } }); state.scrSel = null; showDiscipline(state.disc.id, state.run?.id); };
   if ($("slClear")) $("slClear").onclick = async () => { await api(`/api/disciplines/${state.disc.id}/shortlist`, { method: "PUT", json: { author_ids: null } }); state.scrSel = null; showDiscipline(state.disc.id, state.run?.id); };
 }
 let scrTimer = null;
@@ -575,7 +590,7 @@ function renderListing() {
   if (ae && $("runBody").contains(ae) && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT" && ae.type === "text")) return;
   const r = state.run, running = !!state.running, experts = state.experts || {};
   const runId = r?.id;
-  $("runSec").hidden = !r && !Object.keys(experts).length;
+  const sl = state.screen?.shortlist ? state.screen.shortlist.author_ids : [];
   $("xlsxBtn").hidden = !r || !r.ranking.some(x => x.status === "done");
   $("xlsxBtn").onclick = () => { window.location.href = `/api/runs/${runId}/export.xlsx`; };
   const b = r?.baseline;
@@ -584,8 +599,11 @@ function renderListing() {
   const errs = r ? r.ranking.filter(x => x.status !== "done") : [];
   const inRun = new Set(ok.map(x => x.author_id));
   const extra = Object.values(experts).filter(e => !inRun.has(e.author_id)).sort((p, q) => p.order - q.order);
-  $("runTitle").textContent = running ? "Ranking in progress" : r ? "Researchers" : "Subject matter experts";
-  $("runBody").innerHTML = !r ? `<table>${extra.map(expertOnlyRow).join("")}</table>` : `
+  const members = sl.filter(a => !inRun.has(a) && !experts[a]).map(a => state.pool.find(p => p.id === a)).filter(Boolean);
+  $("runSec").hidden = !r && !extra.length && !members.length;
+  $("runTitle").textContent = running ? "Ranking in progress" : r ? "Researchers" : "Researchers of this discipline";
+  const memberNote = members.length ? `<div class="meta" style="margin:6px 0">${members.length} on this discipline's list ${r ? "are not in this ranking" : "are not ranked yet"}: use <b>Rank</b> with <b>The confirmed shortlist</b> to score them.</div>` : "";
+  $("runBody").innerHTML = !r ? `${memberNote}<table>${extra.map(expertOnlyRow).join("")}${members.map(memberRow).join("")}</table>` : `
     ${running && r.status !== "done" ? `<div class="meta">${esc(r.status === "analyzing discipline" ? "Breaking the discipline into subareas…" : r.status.startsWith("batch") ? `Overnight batch: ${r.status.replace(/^batch: /, "")}. You can close this page.` : r.status.startsWith("reviewing") ? `Second check of ${r.status.replace("reviewing ", "")} scorings (top of the ranking and borderline cases)…` : `Scored ${r.done} of ${r.total} researchers…`)}</div><div class="progress"><div style="width:${pct}%"></div></div>` : ""}
     ${b ? `<div class="banner"><b>Baseline: ${esc(b.name)} (${b.overall_percent}%).</b> Researchers at or above this score get a justification of why they are equally or more relevant to the discipline; it does not mention the baseline.
         ${b.status === "running" ? " <i>Writing justifications…</i>" : ""}${b.status === "failed" ? ` <span class="err">Failed: ${esc(b.error)}</span>` : ""}${b.status === "interrupted" ? ` <span class="err">Interrupted by a restart: choose the baseline again to finish.</span>` : ""}
@@ -595,7 +613,7 @@ function renderListing() {
     ${r.status === "interrupted" ? `<div class="err">This run was interrupted by a server restart; ${r.total - r.done} researchers were not scored.</div>` : ""}
     ${ok.length || extra.length ? `<table>
       <thead><tr><th>#</th><th>Researcher</th><th title="Combined score; the bar shows what the formal title, the subarea analysis and the article share each add">Combined (Title / Sub / Art → points)</th><th title="The subareas make up only the Sub criterion">Subareas (make up “Sub”)</th></tr></thead>
-      ${ok.map((x, i) => rankRow(x, i, !running && r.status === "done", b && x.is_baseline)).join("")}${extra.map(expertOnlyRow).join("")}</table>` : (running ? "" : `<div class="empty">No results.</div>`)}
+      ${ok.map((x, i) => rankRow(x, i, !running && r.status === "done", b && x.is_baseline)).join("")}${extra.map(expertOnlyRow).join("")}${members.map(memberRow).join("")}</table>${memberNote}` : (running ? "" : `<div class="empty">No results.</div>`)}
     ${errs.length ? `<div style="margin-top:10px">${errs.map(x => `<div class="err">${esc(x.name)}: ${esc(x.error)}</div>`).join("")}</div>` : ""}
     ${running && r.pending.length ? `<div class="meta" style="margin-top:8px">Waiting: ${r.pending.map(p => esc(p.name)).join(", ")}</div>` : ""}`;
   $("runBody").querySelectorAll("tr.click").forEach(tr => tr.onclick = () => {
@@ -622,6 +640,11 @@ function renderListing() {
   bindExpertCards(state.disc.id);
   bindListControls("rank", () => $("runBody").querySelector("table"));
   bindElectorSelects($("runBody"), () => { loadExperts(); if (runId) loadRun(runId); });
+  $("runBody").querySelectorAll("[data-unlist]").forEach(b => b.onclick = async (ev) => {
+    ev.stopPropagation();
+    try { state.screen = await api(`/api/disciplines/${state.disc.id}/shortlist/change`, { method: "POST", json: { remove: [b.dataset.unlist] } }); renderListing(); }
+    catch (e) { alertInline(b.parentNode, e.message); }
+  });
 }
 
 // ---------- combined score balance: a point in a triangle (barycentric weights, sum 1) ----------

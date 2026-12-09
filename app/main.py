@@ -165,7 +165,7 @@ def create_discipline(d: DisciplineIn):
 @app.get("/api/disciplines/{did}")
 def get_discipline(did: int):
     d = _guard(service.get_discipline, did)
-    return {**d, "runs": db.list_runs(did)}
+    return {**d, "runs": db.list_runs(did), "elector_types": db.elector_types(did)}
 
 
 class WeightsIn(BaseModel):
