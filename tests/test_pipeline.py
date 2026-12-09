@@ -51,6 +51,12 @@ def fake_claude(requests_seen):
             out = {"rows": [{"row_no": r["row_no"], "latin_names": ["Spyros Pandis", "Spyridon Pandis", "Spyros Pandisи"] if r["surname"] == "ΠΑΝΔΗΣ" or "Πανδής" in r.get("full_name", "") else [f"{r['first_name'].title()} {r['surname'].title()}"],
                              "institution_en": "University of Patras" if r["institution"] == "ΠΑΝΕΠΙΣΤΗΜΙΟ ΠΑΤΡΩΝ" else r["institution"],
                              "department_en": ""} for r in rows]}
+        elif "<this_subarea>" in content:
+            out = {"name": "Grasping", "description": "Robotic grasping and in-hand manipulation.", "keywords": ["grasp", "gripper", "dexterous manipulation"]}
+        elif content.startswith("<discipline_title>") and "<formal_subject>" not in content and "<subareas>" in content:
+            out = {"overlaps": [{"first": "Grasping", "second": "Manipulation", "reason": "Same papers."},
+                                {"first": "Grasping", "second": "Nonexistent", "reason": "x"}],
+                   "missing": [{"topic": "Perception", "reason": "The description names perception."}], "note": "One overlap, one gap."}
         elif content.startswith("<discipline_title>") and "<discipline_description>" not in content:
             out = {"same_title": TITLE_SAME[0], "reason": "Checked."}
             calls_by_kind["title"] = calls_by_kind.get("title", 0) + 1
@@ -938,3 +944,18 @@ def test_identity_rule_per_discipline(env):
     finally:
         FORMAL[0] = {"relation": "same_field", "core_coverage": 42}
         TITLE_SAME[0] = False
+
+
+def test_subarea_helpers(env):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    sug = c.post(f"/api/disciplines/{d['id']}/subareas/suggest", json={"name": "grasping", "others": ["Manipulation"]}).json()
+    assert sug["description"].startswith("Robotic grasping") and "gripper" in sug["keywords"]
+    assert c.post(f"/api/disciplines/{d['id']}/subareas/suggest", json={}).status_code == 404
+    model = [b for b in seen if "<this_subarea>" in b["messages"][0]["content"]][-1]["model"]
+    assert model == config.settings.model_for("suggest") and "haiku" in model
+    chk = c.post(f"/api/disciplines/{d['id']}/subareas/check", json={"subareas": [{"name": "Grasping"}, {"name": "Manipulation"}]}).json()
+    assert [(o["first"], o["second"]) for o in chk["overlaps"]] == [("Grasping", "Manipulation")]   # unknown names dropped
+    assert chk["missing"][0]["topic"] == "Perception"

@@ -239,6 +239,29 @@ def put_subareas(did: int, body: SubareasIn):
     return _guard(service.set_subareas, did, [s.model_dump() for s in body.subareas] if body.subareas is not None else None)
 
 
+class SuggestIn(BaseModel):
+    name: str = ""
+    description: str = ""
+    keywords: list[str] | str = []
+    others: list[str] = []
+
+
+@app.post("/api/disciplines/{did}/subareas/suggest")
+def suggest_subarea(did: int, body: SuggestIn):
+    try:
+        return _guard(service.suggest_subarea, did, body.name, body.description, body.keywords, body.others)
+    except llm.LLMError as e:
+        raise HTTPException(502, str(e))
+
+
+@app.post("/api/disciplines/{did}/subareas/check")
+def check_subareas(did: int, body: SubareasIn):
+    try:
+        return _guard(service.check_subareas, did, [s.model_dump() for s in (body.subareas or [])])
+    except llm.LLMError as e:
+        raise HTTPException(502, str(e))
+
+
 @app.post("/api/disciplines/{did}/analyze")
 def analyze_discipline(did: int):
     d = _guard(service.get_discipline, did)

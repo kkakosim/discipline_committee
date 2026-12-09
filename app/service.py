@@ -121,6 +121,32 @@ def set_subareas(did: int, subareas: list[dict] | None) -> dict:
     return get_discipline(did)
 
 
+def suggest_subarea(did: int, name: str, description: str, keywords: list[str] | str, others: list[str]) -> dict:
+    """The cheap model proposes a description and keywords for one subarea (the user accepts or edits them)."""
+    d = get_discipline(did)
+    if isinstance(keywords, str):
+        keywords = [k.strip() for k in keywords.split(",") if k.strip()]
+    if not (name or description or keywords):
+        raise NotFound("Type at least a name for the subarea.")
+    s = llm.suggest_subarea(d["title"], d["description"], [o for o in others if o and o != name], name or "",
+                            description or "", keywords)
+    return {"name": s.name.strip() or name, "description": s.description.strip(),
+            "keywords": [k.strip() for k in s.keywords if k.strip()][:12]}
+
+
+def check_subareas(did: int, subareas: list[dict]) -> dict:
+    """The cheap model flags overlapping subareas and topics of the description that no subarea covers."""
+    d = get_discipline(did)
+    rows = [{"name": (s.get("name") or "").strip(), "description": (s.get("description") or "").strip(),
+             "keywords": s.get("keywords") or []} for s in subareas if (s.get("name") or "").strip()]
+    if not rows:
+        raise NotFound("Enter at least one subarea.")
+    names = {r["name"] for r in rows}
+    r = llm.check_subareas(d["title"], d["description"], rows)
+    return {"overlaps": [o.model_dump() for o in r.overlaps if o.first in names and o.second in names and o.first != o.second],
+            "missing": [m.model_dump() for m in r.missing], "note": r.note}
+
+
 def get_discipline(did: int) -> dict:
     d = db.get_discipline(did)
     if d is None:

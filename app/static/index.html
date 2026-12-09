@@ -527,25 +527,52 @@ function updateEstimate() {
 
 // ---------- subareas entered by hand ----------
 function editSubareas(d, current) {
-  let rows = (current || []).map(s => ({ name: s.name, description: s.description, weight: Math.round(s.weight * 100), keywords: (s.keywords || []).join(", ") }));
+  let rows = (current || []).map(s => ({ name: s.name, description: s.description, weight: Math.round(s.weight * 1000) / 10, keywords: (s.keywords || []).join(", ") }));
   if (!rows.length) rows = [{ name: "", description: "", weight: 0, keywords: "" }];
+  let check = null;
   const box = $("subEdit"); box.hidden = false;
+  const sum = () => Math.round(10 * rows.reduce((t, r) => t + (+r.weight || 0), 0)) / 10;
+  const payload = () => rows.filter(r => r.name.trim()).map(r => ({ ...r, weight: +r.weight || 0 }));
+  const sumText = () => { const t = sum(); return t === 0 ? "Sum: 0% (all equal)" : `Sum: ${t}%${Math.abs(t - 100) > 0.05 ? " — saved as shares of the sum; press Rebalance to show them out of 100%" : ""}`; };
   const draw = () => {
     box.innerHTML = `<div class="banner">
-      <div class="meta" style="margin-bottom:6px">Name each subarea and describe what belongs to it (the description and keywords are what papers are compared with). <b>Importance</b> is relative: leave it 0 everywhere for equal weights. Saving changes what every researcher is scored on, so the next ranking scores them again (see the cost estimate before you rank).</div>
-      <table><thead><tr><th>Name</th><th>Description</th><th>Keywords (comma separated)</th><th title="Relative weight; 0 everywhere = equal">Importance</th><th></th></tr></thead>
+      <div class="meta" style="margin-bottom:6px">Name each subarea and describe what belongs to it (the description and keywords are what papers are compared with). Type a name, or part of a description, and press <b>Suggest</b>: a cheap model proposes the description and keywords (well under a cent), which you can edit. <b>Importance</b> is a percentage; leave all at 0 for equal weights. Saving changes what every researcher is scored on, so the next ranking scores them again (see the cost estimate before you rank).</div>
+      <table><thead><tr><th>Name</th><th>Description</th><th>Keywords (comma separated)</th><th title="Share of the subarea score; 0 everywhere = equal">Importance %</th><th></th></tr></thead>
       ${rows.map((r, i) => `<tr><td><input data-f="name" data-i="${i}" value="${esc(r.name)}" style="width:100%"></td>
         <td><textarea data-f="description" data-i="${i}" rows="2" style="width:100%">${esc(r.description)}</textarea></td>
         <td><input data-f="keywords" data-i="${i}" value="${esc(r.keywords)}" style="width:100%"></td>
         <td><input data-f="weight" data-i="${i}" type="number" min="0" step="1" value="${r.weight}" style="width:70px"></td>
-        <td><button class="btn sec small" data-del="${i}" title="Remove">✕</button></td></tr>`).join("")}</table>
-      <div class="row" style="margin-top:6px"><button class="btn sec small" id="subAdd">Add subarea</button><button class="btn small" id="subSave">Save subareas</button><button class="btn sec small" id="subCancel">Cancel</button>${d.subareas_manual ? `<button class="btn sec small" id="subAi">Go back to Claude's subareas</button>` : ""}<span class="err" id="subErr"></span></div></div>`;
-    box.querySelectorAll("[data-f]").forEach(el => el.oninput = () => { rows[+el.dataset.i][el.dataset.f] = el.dataset.f === "weight" ? +el.value : el.value; });
+        <td style="white-space:nowrap"><button class="btn sec small" data-sug="${i}" title="Let a cheap model propose the description and keywords">Suggest</button> <button class="btn sec small" data-del="${i}" title="Remove">✕</button></td></tr>`).join("")}
+      <tr><td colspan="3" class="meta" style="text-align:right" id="subSum">${sumText()}</td><td colspan="2"><button class="btn sec small" id="subBal">Rebalance to 100%</button></td></tr></table>
+      <div class="row" style="margin-top:6px"><button class="btn sec small" id="subAdd">Add subarea</button><button class="btn sec small" id="subCheck" title="A cheap model looks for overlapping subareas and for topics of the description that no subarea covers">Check overlaps and coverage</button><button class="btn small" id="subSave">Save subareas</button><button class="btn sec small" id="subCancel">Cancel</button>${d.subareas_manual ? `<button class="btn sec small" id="subAi">Go back to Claude's subareas</button>` : ""}<span class="err" id="subErr"></span></div>
+      ${check ? `<div style="margin-top:8px"><b>Check:</b> ${esc(check.note || "")}
+        ${check.overlaps.length ? `<div class="warn">Overlaps:</div><ul>${check.overlaps.map(o => `<li><b>${esc(o.first)}</b> ↔ <b>${esc(o.second)}</b>: ${esc(o.reason)}</li>`).join("")}</ul>` : `<div class="meta">No overlaps found.</div>`}
+        ${check.missing.length ? `<div class="warn">Not covered by any subarea:</div><ul>${check.missing.map(m => `<li><b>${esc(m.topic)}</b>: ${esc(m.reason)} <button class="btn sec small" data-addmiss="${esc(m.topic)}">Add as subarea</button></li>`).join("")}</ul>` : `<div class="meta">The description looks fully covered.</div>`}</div>` : ""}</div>`;
+    box.querySelectorAll("[data-f]").forEach(el => el.oninput = () => { rows[+el.dataset.i][el.dataset.f] = el.dataset.f === "weight" ? +el.value : el.value; if (el.dataset.f === "weight") $("subSum").textContent = sumText(); });
     box.querySelectorAll("[data-del]").forEach(b => b.onclick = () => { rows.splice(+b.dataset.del, 1); draw(); });
+    box.querySelectorAll("[data-sug]").forEach(b => b.onclick = async () => {
+      const r = rows[+b.dataset.sug]; b.disabled = true; b.textContent = "…"; $("subErr").textContent = "";
+      try {
+        const s = await api(`/api/disciplines/${d.id}/subareas/suggest`, { method: "POST", json: { name: r.name, description: r.description, keywords: r.keywords, others: rows.map(x => x.name).filter(Boolean) } });
+        Object.assign(r, { name: s.name, description: s.description, keywords: s.keywords.join(", ") }); draw();
+      } catch (e) { $("subErr").textContent = e.message; b.disabled = false; b.textContent = "Suggest"; }
+    });
+    box.querySelectorAll("[data-addmiss]").forEach(b => b.onclick = () => { rows.push({ name: b.dataset.addmiss, description: "", weight: 0, keywords: "" }); draw(); });
+    $("subBal").onclick = () => {
+      const t = sum();
+      if (t === 0) rows.forEach(r => r.weight = Math.round(1000 / rows.length) / 10);
+      else rows.forEach(r => r.weight = Math.round(1000 * (+r.weight || 0) / t) / 10);
+      draw();
+    };
     $("subAdd").onclick = () => { rows.push({ name: "", description: "", weight: 0, keywords: "" }); draw(); };
+    $("subCheck").onclick = async (ev) => {
+      ev.target.disabled = true; ev.target.textContent = "Checking…"; $("subErr").textContent = "";
+      try { check = await api(`/api/disciplines/${d.id}/subareas/check`, { method: "POST", json: { subareas: payload() } }); draw(); }
+      catch (e) { $("subErr").textContent = e.message; ev.target.disabled = false; ev.target.textContent = "Check overlaps and coverage"; }
+    };
     $("subCancel").onclick = () => { box.hidden = true; box.innerHTML = ""; };
     $("subSave").onclick = async () => {
-      try { await api(`/api/disciplines/${d.id}/subareas`, { method: "PUT", json: { subareas: rows.filter(r => r.name.trim()).map(r => ({ ...r, weight: r.weight || 0 })) } }); showDiscipline(d.id); }
+      try { await api(`/api/disciplines/${d.id}/subareas`, { method: "PUT", json: { subareas: payload() } }); showDiscipline(d.id); }
       catch (e) { $("subErr").textContent = e.message; }
     };
     if ($("subAi")) $("subAi").onclick = async () => {

@@ -17,9 +17,9 @@ def _float(name: str, default: float) -> float:
 
 # Light, high-volume tasks run on the fast, cheap model; short writing and the first-pass scoring on the mid model;
 # everything else (including the review of selected scorings) on CLAUDE_MODEL.
-FAST_TASKS = {"spelling", "classify", "screen"}
+FAST_TASKS = {"spelling", "classify", "screen", "suggest"}
 MID_TASKS = {"baseline", "formal", "judge"}
-TASKS = ["decompose", "screen", "judge", "review", "formal", "baseline", "classify", "greek_summary", "greek_expert", "spelling"]
+TASKS = ["decompose", "screen", "judge", "review", "formal", "baseline", "classify", "greek_summary", "greek_expert", "spelling", "suggest"]
 
 
 @dataclass(frozen=True)
