@@ -469,9 +469,13 @@ def discipline_subjects(did: int) -> list[dict]:
         ru = _ruling(rulings, row["subject"])
         if not ru and not (fm and PARENT_MIN <= fm["score"] < settings.formal_same_field):
             continue
-        if ru.get("ai_parent") is None and fm and fm.get("parent") is not None:  # answered before this list existed
-            db.set_subject_ai(did, sk, fm["parent"], None)
-            ru = {**ru, "ai_parent": fm["parent"]}
+        answers = {f["parent"] for f in fms if f.get("parent") is not None}
+        if len(answers) > 1:  # the spellings got different answers: the committee decides
+            ru = {**ru, "ai_parent": None, "ai_reason": "The AI answered differently for the different spellings of this "
+                                                       "subject: please decide (it then applies to all of them)."}
+        elif ru.get("ai_parent") is None and answers:  # answered before this list existed
+            db.set_subject_ai(did, sk, answers.pop(), None)
+            ru = _ruling(db.subject_rulings(did), row["subject"])
         out.append({**row, "formal": fm["score"] if fm else None, "ai_parent": ru.get("ai_parent"),
                     "ai_reason": ru.get("ai_reason"), "decision": ru.get("decision")})
     # Open AI "yes" answers first: they change verdicts until the committee confirms or rejects them.
