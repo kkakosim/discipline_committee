@@ -114,6 +114,7 @@ class RunIn(BaseModel):
     refetch_papers: bool = False   # fetch papers from OpenAlex again (costs OpenAlex credit)
     rescore: bool = False          # run Claude again even if a valid result exists
     force_refresh: bool = False    # older clients: both of the above
+    scope: str | None = None       # "last_run": the researchers of the discipline's latest ranking
     batch: bool = False            # send Claude requests as one batch: half price, results within 24 h (usually 1 h)
 
 
@@ -192,7 +193,7 @@ def start_run(did: int, body: RunIn):
     if any(not a.startswith("A") or not a[1:].isdigit() for a in ids):
         raise HTTPException(422, "Invalid researcher id")
     return {"run_id": _guard(service.start_run, did, ids or None, body.refetch_papers or body.force_refresh,
-                             body.rescore or body.force_refresh, body.batch)}
+                             body.rescore or body.force_refresh, body.batch, body.scope)}
 
 
 @app.get("/api/runs/{run_id}/export.xlsx")
@@ -207,7 +208,7 @@ def export_run(run_id: int):
 def estimate_run(did: int, body: RunIn):
     ids = [a for a in (body.author_ids or []) if a]
     return _guard(service.estimate_run, did, ids or None, body.refetch_papers or body.force_refresh,
-                  body.rescore or body.force_refresh, body.batch)
+                  body.rescore or body.force_refresh, body.batch, body.scope)
 
 
 class ShortlistIn(BaseModel):
@@ -229,6 +230,18 @@ def set_shortlist(did: int, body: ShortlistIn):
     if body.author_ids is not None and any(not a.startswith("A") or not a[1:].isdigit() for a in body.author_ids):
         raise HTTPException(422, "Invalid researcher id")
     return _guard(screening.set_shortlist, did, body.author_ids)
+
+
+class ShortlistChange(BaseModel):
+    add: list[str] = []
+    remove: list[str] = []
+
+
+@app.post("/api/disciplines/{did}/shortlist/change")
+def change_shortlist(did: int, body: ShortlistChange):
+    if any(not a.startswith("A") or not a[1:].isdigit() for a in body.add + body.remove):
+        raise HTTPException(422, "Invalid researcher id")
+    return _guard(screening.change_shortlist, did, body.add, body.remove)
 
 
 @app.get("/api/runs/{run_id}")

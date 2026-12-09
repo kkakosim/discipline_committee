@@ -154,3 +154,16 @@ def set_shortlist(did: int, author_ids: list[str] | None) -> dict:
     return get(did)
 
 
+
+
+def change_shortlist(did: int, add: list[str] = (), remove: list[str] = ()) -> dict:
+    """Add researchers from the pool to the shortlist (creating it if needed) or take them off it."""
+    service.get_discipline(did)
+    sc = db.get_screen(did) or {}
+    pool = set(db.pool_ids())
+    cur = list((sc.get("shortlist") or {}).get("author_ids") or [])
+    cur += [a for a in add if a in pool and a not in cur]
+    cur = [a for a in cur if a not in set(remove)]
+    sc["shortlist"] = {"author_ids": cur, "confirmed_at": time.time()}
+    db.save_screen(did, sc)
+    return get(did)

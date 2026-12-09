@@ -162,6 +162,7 @@ All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex o
 | `GET /api/disciplines/{id}/screen` | | Latest screening (`rows`, `counts`, `shortlist`, `screened_at`, `current`), `pool`, `not_screened`, `running`, `estimate`. |
 | `POST /api/disciplines/{id}/screen` | | Starts a screening in the background (§7.17). |
 | `PUT /api/disciplines/{id}/shortlist` | `{author_ids: [...] \| null}` | Confirms the shortlist (null drops it). |
+| `POST /api/disciplines/{id}/shortlist/change` | `{add: [...], remove: [...]}` | Adds pool researchers to the shortlist (creating it) or removes them; no screening needed. |
 | `GET /api/runs/{run_id}` | | Status, `total`, `done`, `ranking` (sorted by overall %, errors last), `pending`, `baseline` (or null). With a baseline, ranking entries carry `is_baseline`, `above_baseline`, and when written `baseline_justification` or `baseline_error`. |
 | `POST /api/runs/{run_id}/baseline` | `{author_id: "A..." \| null}` | Sets the baseline (starts writing justifications in the background) or clears it with `null`. 404 if the run is unfinished or the researcher has no score in it. |
 | `GET /api/authors/search?q=&institution=` | name in Greek or Latin script (either order), ORCID iD or OpenAlex ID (min 3 chars); optional institution | `{variants, institution_en, results}`: up to 5 candidates scored like the import (§7.8.1), with `match_score`, `institution_match`, `suggested`, `top_works`, `in_pool`. |
@@ -556,6 +557,12 @@ Rankings should not run Claude over a whole large pool. A screening builds a sho
 3. **Stage 2, the user.** Suggested researchers (passed stage 0 and rated ≥ `SCREEN_AI_MIN`, or formal
    ≥ `SCREEN_MIN_FORMAL`, or experts) are pre-ticked; the user adjusts and confirms the shortlist.
 
+Researchers can also be added by hand, without a screening: tick them in the pool list and **Add to the
+shortlist of** a discipline, or tick them in the Rank section's pick list and **Add ticked to the
+shortlist**. The pick list has **Tick all shown** (after a filter), **Untick all** and **Tick the
+shortlist**. The Rank section also offers **The researchers of the latest ranking** (`scope:
+"last_run"` in the run body) to re-rank them in one go.
+
 Rankings without explicit researchers, and **Re-score all**, then cover only the shortlist. A pool
 above `SCREEN_REQUIRED_ABOVE` cannot be ranked as a whole without one. The UI shows the funnel
 counts (pool → stage 0 → rated → suggested → selected) and the cost of a screening (cents for
@@ -592,7 +599,7 @@ papers_considered}`, `cache {source, fetched_at}`, `digest {subarea: [[id, title
 
 ## 9. Testing
 
-- `python -m pytest -q` runs 17 offline tests. OpenAlex functions are monkeypatched; Claude is
+- `python -m pytest -q` runs 18 offline tests. OpenAlex functions are monkeypatched; Claude is
   replaced by a real `anthropic.Anthropic` client over an `httpx2.MockTransport` (the SDK uses
   `httpx2`, not `httpx`), so the request shape (model, effort, fallbacks, JSON schema) is checked.
 - Covered: discipline CRUD, pool add/remove, whole-pool and subset runs, result reuse, re-scoring

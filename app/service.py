@@ -424,10 +424,10 @@ def tier_costs(n_sub: int, n_works: int = 100) -> dict:
 
 
 def estimate_run(did: int, author_ids: list[str] | None, refetch: bool = False, rescore: bool = False,
-                 batch: bool = False) -> dict:
+                 batch: bool = False, scope: str | None = None) -> dict:
     """What a ranking would do and roughly cost, without calling anything external."""
     d = get_discipline(did)
-    ids = run_scope(did, author_ids)
+    ids = run_scope(did, author_ids, scope)
     n_sub = len((d.get("decomposition") or {}).get("subareas") or []) if d["decomposition_current"] else 5
     to_score, reused, fetches, cost, oa_calls = [], [], 0, 0.0, 0
     reused_results: dict[str, dict] = {}
@@ -488,11 +488,21 @@ def shortlist_ids(did: int) -> list[str] | None:
     return [a for a in sl["author_ids"] if a in pool]
 
 
-def run_scope(did: int, author_ids: list[str] | None) -> list[str]:
-    """Who a ranking covers: the researchers chosen, else the confirmed shortlist, else the whole pool while it is
-    small. A large pool must be screened first, so re-scoring never runs over the whole pool by accident."""
+def run_scope(did: int, author_ids: list[str] | None, scope: str | None = None) -> list[str]:
+    """Who a ranking covers: the researchers chosen; scope "last_run": those of the discipline's latest ranking;
+    else the confirmed shortlist, else the whole pool while it is small. A large pool must be screened first, so
+    re-scoring never runs over the whole pool by accident."""
     if author_ids:
         return author_ids
+    if scope == "last_run":
+        runs = db.list_runs(did, 1)
+        if not runs:
+            raise NotFound("This discipline has no ranking yet.")
+        pool = set(db.pool_ids())
+        ids = [a for a in db.get_run(runs[0]["id"])["author_ids"] if a in pool]
+        if not ids:
+            raise NotFound("None of the researchers of the latest ranking is still in the pool.")
+        return ids
     sl = shortlist_ids(did)
     if sl is not None:
         if not sl:
@@ -508,9 +518,9 @@ def run_scope(did: int, author_ids: list[str] | None) -> list[str]:
 
 
 def start_run(did: int, author_ids: list[str] | None, refetch: bool = False, rescore: bool = False,
-              batch: bool = False) -> int:
+              batch: bool = False, scope: str | None = None) -> int:
     d = get_discipline(did)
-    ids = run_scope(did, author_ids)
+    ids = run_scope(did, author_ids, scope)
     run_id = db.create_run(did, ids)
     db.update_run(run_id, options_json=json.dumps({"refetch": refetch, "rescore": rescore, "batch": batch}))
     target = _run_batch if batch else _run

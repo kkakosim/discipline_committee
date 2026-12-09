@@ -274,8 +274,10 @@ async function showDiscipline(id, runId) {
       <div class="choice">
         ${sl ? `<label><input type="radio" name="scope" value="all" checked> The confirmed shortlist (${sl.length} of ${state.pool.length})</label>`
           : `<label><input type="radio" name="scope" value="all" ${poolTooBig ? "disabled" : "checked"}> All researchers in the pool (${state.pool.length})${poolTooBig ? ` <span class="meta">— screen the pool first (more than ${scr.required_above})</span>` : ""}</label>`}
+        ${d.runs.length ? `<label><input type="radio" name="scope" value="last"> The researchers of the latest ranking (${d.runs[0].total})</label>` : ""}
         <label><input type="radio" name="scope" value="some" ${poolTooBig ? "checked" : ""}> Only selected researchers</label>
         <div id="pickWrap" ${poolTooBig ? "" : "hidden"}>${listControls("pick", "In the order added")}
+        <div class="row" style="margin:4px 0 0 24px"><button class="btn sec small" id="pickAll">Tick all shown</button><button class="btn sec small" id="pickNone">Untick all</button>${sl ? `<button class="btn sec small" id="pickSl">Tick the shortlist</button>` : ""}<button class="btn sec small" id="pickToSl">Add ticked to the shortlist</button><span class="meta" id="pickMsg"></span></div>
         <div class="picklist" id="pick">${state.pool.map((a, i) => `<label ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.apella_field], i)}><input type="checkbox" value="${esc(a.id)}"> ${esc(a.name)} <span class="meta">${esc(a.institutions[0] || "")}</span></label>`).join("") || `<div class="meta">The pool is empty.</div>`}</div></div>
       </div>
       <div class="row">
@@ -330,6 +332,16 @@ async function showDiscipline(id, runId) {
   bindListControls("pick", () => $("pick"));
   $("runBtn").onclick = startRun;
   ["refetch", "rescore", "batch"].forEach(id => $(id).onchange = updateEstimate);
+  const pickBoxes = () => [...$("pick").querySelectorAll("label")].filter(l => l.style.display !== "none").map(l => l.querySelector("input"));
+  $("pickAll").onclick = () => { pickBoxes().forEach(i => i.checked = true); updateEstimate(); };
+  $("pickNone").onclick = () => { $("pick").querySelectorAll("input").forEach(i => i.checked = false); updateEstimate(); };
+  if ($("pickSl")) $("pickSl").onclick = () => { const set = new Set(sl); $("pick").querySelectorAll("input").forEach(i => i.checked = set.has(i.value)); updateEstimate(); };
+  $("pickToSl").onclick = async () => {
+    const add = [...$("pick").querySelectorAll("input:checked")].map(i => i.value);
+    if (!add.length) { $("pickMsg").textContent = "Tick researchers first."; return; }
+    await api(`/api/disciplines/${id}/shortlist/change`, { method: "POST", json: { add } });
+    showDiscipline(id, state.run?.id);
+  };
   $("scrBtn").onclick = async () => {
     $("scrErr").textContent = "";
     try { state.screen = await api(`/api/disciplines/${id}/screen`, { method: "POST" }); renderScreen(); pollScreen(); }
@@ -443,11 +455,11 @@ function updateEstimate() {
   clearTimeout(estTimer);
   estTimer = setTimeout(async () => {
     if (!state.canEdit || !$("estimate")) return;
-    const some = document.querySelector("input[name=scope]:checked").value === "some";
+    const sc = document.querySelector("input[name=scope]:checked")?.value, some = sc === "some";
     const ids = some ? [...document.querySelectorAll("#pick input:checked")].map(i => i.value) : null;
-    if (some && !ids.length) { $("estimate").textContent = ""; return; }
+    if (!sc || some && !ids.length) { $("estimate").textContent = ""; return; }
     try {
-      const e = await api(`/api/disciplines/${state.disc.id}/runs/estimate`, { method: "POST", json: { author_ids: ids, refetch_papers: $("refetch").checked, rescore: $("rescore").checked, batch: $("batch").checked } });
+      const e = await api(`/api/disciplines/${state.disc.id}/runs/estimate`, { method: "POST", json: { author_ids: ids, scope: sc === "last" ? "last_run" : null, refetch_papers: $("refetch").checked, rescore: $("rescore").checked, batch: $("batch").checked } });
       const money = v => v < 0.01 ? "under $0.01" : "about $" + v.toFixed(2);
       $("estimate").innerHTML = `<b>Estimate:</b> ${e.to_score} of ${e.researchers} researchers scored${e.reviews ? `, about ${e.reviews} scorings checked again by the stronger model (top of the ranking and borderline cases)` : ""}: ${money(e.claude_usd)}${e.batch ? " at batch price" : ""}; ${e.reused} reused at no cost` +
         (e.paper_fetches ? `; ${e.paper_fetches} paper fetches from OpenAlex (${e.openalex_requests} requests, ${money(e.openalex_usd)})` : "; no paper fetches") +
@@ -497,12 +509,13 @@ function pollScreen() {
 
 async function startRun() {
   $("runErr").textContent = "";
-  const some = document.querySelector("input[name=scope]:checked").value === "some";
+  const sc = document.querySelector("input[name=scope]:checked")?.value, some = sc === "some";
   const ids = some ? [...document.querySelectorAll("#pick input:checked")].map(i => i.value) : null;
+  if (!sc) { $("runErr").textContent = "Choose who to rank."; return; }
   if (some && !ids.length) { $("runErr").textContent = "Select at least one researcher."; return; }
   try {
     $("runBtn").disabled = true;
-    const { run_id } = await api(`/api/disciplines/${state.disc.id}/runs`, { method: "POST", json: { author_ids: ids, refetch_papers: $("refetch").checked, rescore: $("rescore").checked, batch: $("batch").checked } });
+    const { run_id } = await api(`/api/disciplines/${state.disc.id}/runs`, { method: "POST", json: { author_ids: ids, scope: sc === "last" ? "last_run" : null, refetch_papers: $("refetch").checked, rescore: $("rescore").checked, batch: $("batch").checked } });
     showDiscipline(state.disc.id, run_id);
   } catch (e) { $("runErr").textContent = e.message; $("runBtn").disabled = false; }
 }
@@ -719,7 +732,7 @@ function alertInline(root, msg) { const d = document.createElement("div"); d.cla
 
 // ---------- pool view ----------
 async function showPool() {
-  stopPolling(); state.view = "pool"; await loadPool(); loadDisciplines();
+  stopPolling(); state.view = "pool"; await Promise.all([loadPool(), loadDisciplines()]);
   $("main").innerHTML = `
     <section class="ed">
       <h2>Researcher pool</h2>
@@ -739,8 +752,10 @@ async function showPool() {
     <section>
       <h4>In the pool (${state.pool.length})</h4>
       ${state.pool.length ? listControls("pool", "In the order added") : ""}
-      ${state.pool.length ? `<table id="poolTable"><thead><tr><th>Researcher</th><th>Papers</th><th>Fetched</th><th></th></tr></thead><tbody>${state.pool.map((a, i) => `
-        <tr ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.past_institutions || [], a.apella_field, a.register ? [a.register.institution, a.register.department, a.register.surname, a.register.first_name] : []], i, false, a.elector_type)}><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
+      ${state.pool.length && state.disciplines.length ? `<div class="row ed" style="margin:6px 0"><button class="btn sec small" id="poolAll">Tick all shown</button><button class="btn sec small" id="poolNone">Untick all</button>
+        <span class="meta">Add ticked to the shortlist of</span><select id="poolDisc">${state.disciplines.map(x => `<option value="${x.id}">${esc(x.title)}</option>`).join("")}</select><button class="btn small" id="poolToSl">Add</button><span class="meta" id="poolMsg"></span></div>` : ""}
+      ${state.pool.length ? `<table id="poolTable"><thead><tr><th class="ed"></th><th>Researcher</th><th>Papers</th><th>Fetched</th><th></th></tr></thead><tbody>${state.pool.map((a, i) => `
+        <tr ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.past_institutions || [], a.apella_field, a.register ? [a.register.institution, a.register.department, a.register.surname, a.register.first_name] : []], i, false, a.elector_type)}><td class="ed"><input type="checkbox" data-pt="${esc(a.id)}"></td><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
           ${a.register ? `<div class="meta">Register: ${esc([a.register.rank, a.register.department, a.register.institution, a.register.apella_code ? "ΑΠΕΛΛΑ " + a.register.apella_code : ""].filter(Boolean).join(" · "))}</div>` : ""}
           <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" class="ro" data-apella="${esc(a.id)}" value="${esc(a.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small ed" data-apsave="${esc(a.id)}">Save</button></div></td>
           <td>${a.cached_papers}</td><td class="meta">${fmtDate(a.works_fetched_at)}</td>
@@ -791,6 +806,19 @@ async function showPool() {
   });
   document.querySelectorAll("button[data-rm]").forEach(b => b.onclick = async () => { await api(`/api/pool/${b.dataset.rm}`, { method: "DELETE" }); showPool(); });
   if ($("poolTable")) { bindListControls("pool", () => $("poolTable").tBodies[0]); }
+  if ($("poolToSl")) {
+    const boxes = () => [...document.querySelectorAll("input[data-pt]")];
+    $("poolAll").onclick = () => boxes().filter(i => i.closest("tr").style.display !== "none").forEach(i => i.checked = true);
+    $("poolNone").onclick = () => boxes().forEach(i => i.checked = false);
+    $("poolToSl").onclick = async () => {
+      const add = boxes().filter(i => i.checked).map(i => i.dataset.pt);
+      if (!add.length) { $("poolMsg").textContent = "Tick researchers first."; return; }
+      try {
+        const r = await api(`/api/disciplines/${$("poolDisc").value}/shortlist/change`, { method: "POST", json: { add } });
+        $("poolMsg").textContent = `Added ${add.length}; the shortlist of ${$("poolDisc").selectedOptions[0].textContent} now has ${r.shortlist.author_ids.length}.`;
+      } catch (e) { $("poolMsg").textContent = e.message; }
+    };
+  }
 }
 
 // ---------- import review ----------

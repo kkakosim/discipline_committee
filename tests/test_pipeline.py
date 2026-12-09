@@ -656,3 +656,25 @@ def test_screening_and_shortlist(env, monkeypatch):
     assert c.post(f"/api/disciplines/{d['id']}/runs/estimate", json={"rescore": True}).json()["researchers"] == 2
     run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={"rescore": True}).json()["run_id"])
     assert sorted(r["author_id"] for r in run["ranking"]) == ["A1", "A3"]
+
+
+def test_add_to_shortlist_and_rerank_latest(env):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    for aid in ("A1", "A2", "A3"):
+        c.post("/api/pool", json={"author_id": aid})
+    assert c.post(f"/api/disciplines/{d['id']}/runs", json={"scope": "last_run"}).status_code == 404  # no ranking yet
+    # Add from the pool without screening; adding twice keeps one entry; removing works.
+    sl = c.post(f"/api/disciplines/{d['id']}/shortlist/change", json={"add": ["A1", "A2"]}).json()["shortlist"]["author_ids"]
+    assert sl == ["A1", "A2"]
+    sl = c.post(f"/api/disciplines/{d['id']}/shortlist/change", json={"add": ["A2", "A3"], "remove": ["A1"]}).json()["shortlist"]["author_ids"]
+    assert sl == ["A2", "A3"]
+    run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+    assert sorted(r["author_id"] for r in run["ranking"]) == ["A2", "A3"]
+    # Re-rank the latest ranking's researchers in one go.
+    est = c.post(f"/api/disciplines/{d['id']}/runs/estimate", json={"scope": "last_run", "rescore": True}).json()
+    assert est["researchers"] == 2 and est["to_score"] == 2
+    run2 = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={"scope": "last_run"}).json()["run_id"])
+    assert sorted(r["author_id"] for r in run2["ranking"]) == ["A2", "A3"]
