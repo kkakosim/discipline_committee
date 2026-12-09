@@ -58,8 +58,37 @@ def determine(elector_type: str | None, apella: str | None, discipline_title: st
         path = "external_field" if (same_scientific_field and extensive) else "not_met"
     else:
         path = "type_missing"
+    pct = round(in_field_percent or 0)
+    n = in_field_publications or 0
+    if path == "identity":
+        reason = "The APELLA subject is literally the discipline's title."
+        short = None
+    elif path == "internal_50":
+        reason = f"Internal: the APELLA subject is not identical, but {pct}% of the work is in the subject (50% needed)."
+        short = None
+    elif path == "external_field":
+        reason = (f"External: the APELLA subject is not identical, but it is in the same scientific field and "
+                  f"{n} papers are in the subject (at least {settings.extensive_min_papers} needed).")
+        short = None
+    elif path == "not_met" and elector_type == "internal":
+        reason = (f"Internal: the APELLA subject {'is not entered' if not apella else 'is not literally the discipline title'}, "
+                  f"and only {pct}% of the work is in the subject, below the 50% needed by exception.")
+        short = f"not met: internal, {pct}% < 50%"
+    elif path == "not_met":
+        fails = []
+        if not same_scientific_field:
+            fails.append("the subject was not judged to be in the same scientific field" if same_scientific_field is False
+                         else "the same-field question was not judged")
+        if not extensive:
+            fails.append(f"only {n} papers are in the subject (at least {settings.extensive_min_papers} needed)")
+        reason = (f"External: the APELLA subject {'is not entered' if not apella else 'is not literally the discipline title'}, "
+                  f"and " + " and ".join(fails) + ".")
+        short = "not met: " + ("not same field" if not same_scientific_field else f"{n} < {settings.extensive_min_papers} papers")
+    else:
+        reason = "Set Internal or External for this discipline: the criteria differ."
+        short = None
     return {
-        "path": path, "label": LABELS[path], "label_el": LABELS_EL[path],
+        "path": path, "label": LABELS[path], "label_el": LABELS_EL[path], "reason": reason, "short": short,
         "qualifies": path in ("identity", "internal_50", "external_field"),
         "elector_type": elector_type or None, "apella_field": apella or None, "literal_identity": identity,
         "in_field_publications": in_field_publications, "in_field_percent": in_field_percent,

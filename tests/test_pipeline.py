@@ -890,3 +890,13 @@ def test_subareas_entered_by_hand(env):
     # Back to Claude's subareas
     dd = c.put(f"/api/disciplines/{d['id']}/subareas", json={"subareas": None}).json()
     assert dd["subareas_manual"] is None and dd["key"] == key
+
+
+def test_legal_reasons():
+    from app import legal
+    r = legal.determine("internal", "Μηχανική Ρευστών", "Φαινόμενα Μεταφοράς", 40, 32, True)
+    assert r["path"] == "not_met" and "32%" in r["reason"] and r["short"] == "not met: internal, 32% < 50%"
+    r = legal.determine("external", "Μηχανική Ρευστών", "Φαινόμενα Μεταφοράς", 3, 10, True)
+    assert "only 3 papers" in r["reason"]
+    r = legal.determine("external", None, "Φαινόμενα Μεταφοράς", 30, 60, False)
+    assert "not entered" in r["reason"] and r["short"] == "not met: not same field"
