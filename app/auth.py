@@ -16,7 +16,7 @@ COOKIE = "matcher_session"
 MAX_AGE = 30 * 24 * 3600
 # GET requests that spend money (OpenAlex searches, Claude spellings) or only serve editing.
 PROTECTED_GETS = [re.compile(p) for p in (r"^/api/authors/search$", r"^/api/disciplines/\d+/discover$",
-                                          r"^/api/imports(/.*)?$")]
+                                          r"^/api/imports(/.*)?$", r"^/api/settings$")]
 OPEN_WRITES = {"/api/login", "/api/logout"}
 
 

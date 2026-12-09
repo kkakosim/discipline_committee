@@ -319,7 +319,7 @@ def assess_one(d: dict, decomp: llm.FieldDecomposition, author_id: str, refetch:
 
 # ---------- formal subject (APELLA) match ----------
 
-FORMAL_SAME_FIELD = 60
+FORMAL_SAME_FIELD = 60  # default only; the live value is settings.formal_same_field
 
 
 def formal_text_key(d: dict) -> str:
@@ -802,7 +802,7 @@ def legal_for(result: dict, d: dict, kinds: dict[str, str] | None = None) -> dic
     apella = db.get_apella_field(aid)
     kind = (kinds if kinds is not None else {aid: db.get_elector_type(d["id"], aid)}).get(aid)
     fm = formal_match(d, apella, compute=False)
-    same_field = fm["score"] >= FORMAL_SAME_FIELD if fm else li["same_scientific_field"]
+    same_field = fm["score"] >= settings.formal_same_field if fm else li["same_scientific_field"]
     out = legal.determine(kind, apella, d["title"], li["in_field_publications"], li["in_field_percent"], same_field)
     out["formal"] = fm
     out["core_publications"], out["adjacent_publications"] = li.get("core_publications"), li.get("adjacent_publications")

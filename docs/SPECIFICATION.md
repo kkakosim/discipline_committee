@@ -110,7 +110,8 @@ Open `http://127.0.0.1:8010`. (On the owner's Windows PC port 8000 is taken by a
 
 ## 5. Configuration (environment variables)
 
-All are read once at import time from the environment or `.env`.
+All are read once at start-up from the environment or `.env` (grouped in `.env.example` by section).
+Every non-secret one can be changed on the Settings page (§7.18), which overrides `.env`.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -119,6 +120,8 @@ All are read once at import time from the environment or `.env`.
 | `CLAUDE_MODEL` | `claude-opus-5-5` | Strong tier: decomposition, the review of selected scorings, Greek texts. |
 | `CLAUDE_MODEL_MID` | `claude-sonnet-5-5` | Mid tier: first-pass scoring (judge), formal-title match, baseline justifications. |
 | `CLAUDE_MODEL_FAST` | `claude-haiku-5-5` | Cheap tier: Latin spellings of Greek names, paper-in-field classification, screening profiles. |
+| `FORMAL_SAME_FIELD` | `60` | Formal-title match at or above this counts as "same scientific field" for the legal test. |
+| `COLOR_RED_BELOW`, `COLOR_GREEN_FROM` | `35`, `70` | Score colours in the page: red below, orange between, green from. |
 | `ARTICLE_ADJACENT_WEIGHT` | `0` (core only, Kosta 2026-12-09) | Default weight of adjacent papers in the article-share criterion: (core + w × adjacent) / all papers. Set per discipline in the UI. Independent of `LEGAL_SHARE_BASIS`. |
 | `SUBAREA_PEAK_K`, `SUBAREA_PEAK_SHARE` | `2`, `0.7` | Default subarea aggregation (§7.14): share × mean of the best K subareas + (1 − share) × weighted mean, never below the weighted mean; K is capped at all-but-one subarea. Per discipline in the UI. |
 | `REVIEW_MODE` | `selected` | Tiered scoring (§7.16): `selected` (top of the ranking, borderline scores, decisive same-field verdicts), `all`, or `off` (single tier). Opus only: `MODEL_JUDGE=claude-opus-5-5` and `REVIEW_MODE=off`. |
@@ -161,6 +164,8 @@ All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex o
 | `GET /api/disciplines/{id}/discover` | `since_years` (1-50, default 10), `limit` (1-50, default 25) | Suggested OpenAlex authors with `matching_papers`, `in_pool`. |
 | `POST /api/disciplines/{id}/runs` | `{author_ids?: ["A..."], refetch_papers?, rescore?, batch?: bool}` | `{run_id}`. Empty or missing `author_ids`: the confirmed shortlist, else the whole pool if it has at most `SCREEN_REQUIRED_ABOVE` researchers (else 404 asking for a screening). `batch`: overnight half-price run (§7.16). |
 | `POST /api/disciplines/{id}/runs/estimate` | same as a run | Counts and rough cost, with `reviews`, `review_usd`, `judge_model`, `review_model`, `per_researcher {opus_only, sonnet_only, review_one, rest}`. |
+| `GET /api/settings` | | Sections of settings with value, `.env` value, source (default / env / page), type and limits, plus `secrets [{env, set}]` (never values). Needs sign-in. |
+| `PUT /api/settings` | `{values: {ENV: value \| null}}` | Changes non-secret settings (null = back to `.env`); 422 for secrets, read-only or invalid values. |
 | `GET /api/disciplines/{id}/screen` | | Latest screening (`rows`, `counts`, `shortlist`, `screened_at`, `current`), `pool`, `not_screened`, `running`, `estimate`. |
 | `POST /api/disciplines/{id}/screen` | | Starts a screening in the background (§7.17). |
 | `PUT /api/disciplines/{id}/shortlist` | `{author_ids: [...] \| null}` | Confirms the shortlist (null drops it). |
@@ -587,6 +592,17 @@ above `SCREEN_REQUIRED_ABOVE` cannot be ranked as a whole without one. The UI sh
 counts (pool → stage 0 → rated → suggested → selected) and the cost of a screening (cents for
 hundreds of researchers). Stored in `disciplines.screen_json`.
 
+### 7.18 Settings page (`app/settings_admin.py`)
+
+`config.SECTIONS` lists the settings the page shows, by section: models, scoring defaults, legal
+criteria, second check, screening, papers and cache, page. Values changed on the page go to the
+`app_settings` table and are applied at once: `settings_admin.apply()` rebuilds the settings from
+`.env` plus these overrides and installs them in every app module (also at start-up). `MODEL_<TASK>`
+overrides are set in the process environment. Secrets (`ANTHROPIC_API_KEY`, `ANTHROPIC_WORKSPACE_ID`,
+`OPENALEX_API_KEY`, `ADMIN_PASSWORD`) are shown only as set / not set. Paths and the embedding model
+are read-only. Changing `AI_WEIGHT`, `LEGAL_SHARE_BASIS` or `CLAUDE_MODEL` changes the discipline key,
+so the next ranking re-scores.
+
 ## 8. Data model (SQLite)
 
 | Table | Columns | Notes |
@@ -596,6 +612,7 @@ hundreds of researchers). Stored in `disciplines.screen_json`.
 | `embeddings` | (`work_id`, `model`) PK, `vector_json` | Neural vectors only. `work_id` holds `<work id>:<sha1 of text>` so changed text is re-embedded. |
 | `disciplines` | `id` PK, `title`, `description`, `decomposition_json`, `decomposition_key`, `created_at`, `updated_at`, `greek_summary_json`, `greek_summary_key`, `weights_json` (combined-score balance), `screen_json` (latest screening and the confirmed shortlist) | |
 | `runs` | `id` PK, `discipline_id`, `discipline_key`, `author_ids_json`, `status`, `error`, `created_at`, `finished_at`, `baseline_author_id`, `baseline_status`, `baseline_error`, `batch_json` (phase, batch id, prepared state of a batch run), `options_json` | Added columns come by migration. |
+| `app_settings` | `key` PK, `value_json`, `updated_at` | Settings changed on the Settings page (override `.env`). |
 | `usage` | `id` PK, `created_at`, `task`, `model`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `batch`, `tag` | Token usage of every Claude call. |
 | `discipline_experts` | (`discipline_id`, `author_id`) PK, `status`, `error`, `stats_json`, `heading_name`, `heading_institution`, `justification`, `indicative_json`, `edited`, `created_at`, `updated_at` | Subject matter experts per discipline. |
 | `discipline_members` | (`discipline_id`, `author_id`) PK, `elector_type` | Internal / external per discipline. A one-time migration copied the old global value to every discipline the researcher appeared in (a ranking or the expert list). |
@@ -618,7 +635,7 @@ papers_considered}`, `cache {source, fetched_at}`, `digest {subarea: [[id, title
 
 ## 9. Testing
 
-- `python -m pytest -q` runs 20 offline tests. OpenAlex functions are monkeypatched; Claude is
+- `python -m pytest -q` runs 21 offline tests. OpenAlex functions are monkeypatched; Claude is
   replaced by a real `anthropic.Anthropic` client over an `httpx2.MockTransport` (the SDK uses
   `httpx2`, not `httpx`), so the request shape (model, effort, fallbacks, JSON schema) is checked.
 - Covered: discipline CRUD, pool add/remove, whole-pool and subset runs, result reuse, re-scoring

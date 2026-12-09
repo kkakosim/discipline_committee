@@ -64,6 +64,11 @@ CREATE TABLE IF NOT EXISTS results (
 );
 CREATE INDEX IF NOT EXISTS results_lookup ON results (discipline_key, author_id, status);
 CREATE INDEX IF NOT EXISTS results_run ON results (run_id);
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at REAL NOT NULL,
@@ -476,6 +481,24 @@ def update_result(run_id: int, author_id: str, result: dict) -> None:
     with connect() as c:
         c.execute("UPDATE results SET overall_percent = ?, result_json = ? WHERE run_id = ? AND author_id = ? AND status = 'done'",
                   (result.get("overall_percent"), json.dumps(result), run_id, author_id))
+
+
+# ---------- settings changed on the Settings page (override .env) ----------
+
+def get_app_settings() -> dict:
+    with connect() as c:
+        return {k: json.loads(v) for k, v in c.execute("SELECT key, value_json FROM app_settings")}
+
+
+def set_app_settings(values: dict) -> None:
+    """values: key -> value, or None to remove the override."""
+    with connect() as c:
+        for k, v in values.items():
+            if v is None:
+                c.execute("DELETE FROM app_settings WHERE key = ?", (k,))
+            else:
+                c.execute("INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                          (k, json.dumps(v), time.time()))
 
 
 # ---------- token usage (for cost reports) ----------

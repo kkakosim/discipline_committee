@@ -91,13 +91,16 @@
     <button class="navitem ed" id="newDiscBtn">+ New discipline</button>
     <h3>Researchers</h3>
     <button class="navitem" id="poolNav">Researcher pool</button>
+    <h3 class="ed">Admin</h3>
+    <button class="navitem ed" id="setNav">Settings</button>
   </nav>
   <main id="main"></main>
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const color = (v) => v >= 70 ? "var(--ok)" : v >= 40 ? "var(--mid)" : "var(--low)";
+const COLORS = { red_below: 35, green_from: 70 };
+const color = (v) => v >= COLORS.green_from ? "var(--ok)" : v >= COLORS.red_below ? "var(--mid)" : "var(--low)";
 const fmtDate = (t) => t ? new Date(t * 1000).toLocaleString() : "";
 const state = { view: null, disc: null, pool: [], disciplines: [], pollTimer: null, run: null, open: new Set(), lists: {} };
 
@@ -204,6 +207,7 @@ async function loadDisciplines() {
     || `<div class="meta" style="padding:4px 10px">None yet.</div>`;
   $("discList").querySelectorAll("button").forEach(b => b.onclick = () => showDiscipline(+b.dataset.id));
   $("poolNav").classList.toggle("active", state.view === "pool");
+  $("setNav").classList.toggle("active", state.view === "settings");
 }
 async function loadPool() { state.pool = (await api("/api/pool")).results; $("poolNav").textContent = `Researcher pool (${state.pool.length})`; }
 
@@ -965,11 +969,53 @@ function importRow(r, ch) {
       <div class="row"><input type="text" class="grow" data-mq="${r.row_no}" placeholder="Search another name, ORCID or OpenAlex ID"><button class="btn sec small" data-msearch="${r.row_no}">Search</button></div>`}</td></tr>`;
 }
 
+// ---------- settings page ----------
+async function showSettings() {
+  stopPolling(); state.view = "settings"; loadDisciplines();
+  let cfg;
+  try { cfg = await api("/api/settings"); } catch (e) { $("main").innerHTML = `<section><div class="err">${esc(e.message)}</div></section>`; return; }
+  const field = it => {
+    const v = it.value, dis = it.editable ? "" : "disabled";
+    const input = it.type === "bool" ? `<select data-set="${it.env}" ${dis}><option value="on" ${v ? "selected" : ""}>on</option><option value="off" ${v ? "" : "selected"}>off</option></select>`
+      : it.type === "choice" ? `<select data-set="${it.env}" ${dis}>${it.choices.map(c => `<option ${c === v ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`
+      : `<input data-set="${it.env}" ${dis} ${it.type === "int" || it.type === "float" ? `type="number" step="${it.type === "int" ? 1 : "any"}" min="${it.min ?? ""}" max="${it.max ?? ""}" style="width:110px"` : `type="text" style="width:240px"`} value="${esc(v ?? "")}">`;
+    const src = it.source === "page" ? `<span class="badge above">set here</span> <button class="btn sec small" data-reset="${it.env}">Use .env value (${esc(String(it.env_value === "" ? "empty" : it.env_value))})</button>`
+      : `<span class="meta">${it.source === "env" ? "from .env" : "default"}</span>`;
+    return `<tr><td><code>${esc(it.env)}</code><div class="meta">${esc(it.help)}</div></td><td>${input}</td><td>${src}</td></tr>`;
+  };
+  $("main").innerHTML = `<section>
+    <h2>Settings</h2>
+    <p class="meta">Values come from the <code>.env</code> file; a value changed here overrides it, is stored in the database and applies at once (no restart). Disciplines keep their own balance, subarea and article settings: the values here are only the defaults for disciplines that have none. API keys and the password stay in <code>.env</code> only and are never shown.</p>
+    <div class="banner">${cfg.secrets.map(x => `<code>${esc(x.env)}</code>: ${x.set ? "set" : "<b>not set</b>"}`).join(" · ")}</div>
+    ${cfg.sections.map(sec => `<h4 style="margin-top:16px">${esc(sec.name)}</h4><table>${sec.items.map(field).join("")}</table>`).join("")}
+    <div class="row" style="margin-top:12px"><button class="btn" id="setSave">Save changes</button><span class="meta" id="setMsg"></span></div>
+  </section>`;
+  const orig = {}; cfg.sections.forEach(sec => sec.items.forEach(it => orig[it.env] = it));
+  $("setSave").onclick = async () => {
+    const values = {};
+    document.querySelectorAll("[data-set]").forEach(el => {
+      if (el.disabled) return; const it = orig[el.dataset.set];
+      let v = el.value;
+      if (it.type === "bool") v = v === "on"; else if (it.type === "int" || it.type === "float") v = v === "" ? null : +v;
+      const cur = it.value ?? "";
+      if (String(v ?? "") !== String(it.type === "bool" ? !!cur : cur)) values[it.env] = v;
+    });
+    if (!Object.keys(values).length) { $("setMsg").textContent = "Nothing changed."; return; }
+    try { await api("/api/settings", { method: "PUT", json: { values } }); await refreshAuth(); await showSettings(); $("setMsg").textContent = `Saved ${Object.keys(values).length} change(s).`; }
+    catch (e) { $("setMsg").textContent = e.message; }
+  };
+  document.querySelectorAll("[data-reset]").forEach(b => b.onclick = async () => {
+    try { await api("/api/settings", { method: "PUT", json: { values: { [b.dataset.reset]: null } } }); await refreshAuth(); showSettings(); }
+    catch (e) { $("setMsg").textContent = e.message; }
+  });
+}
+
 // ---------- sign in (viewing is public; changes need the password when one is set) ----------
 async function refreshAuth() {
   let s = {};
   try { s = await (await fetch("/api/status")).json(); } catch (e) {}
   state.canEdit = !!s.can_edit;
+  if (s.colors) Object.assign(COLORS, s.colors);
   document.body.classList.toggle("readonly", !state.canEdit);
   $("statusLine").textContent = state.canEdit && s.claude_key_configured === false ? "No ANTHROPIC_API_KEY set on the server: rankings will fail until it is added to .env" : "";
   $("authBtn").hidden = !s.auth_required;
@@ -979,7 +1025,7 @@ async function refreshAuth() {
     else if (await signIn()) rerender();
   };
 }
-function rerender() { if (state.view === "disc" && state.disc) showDiscipline(state.disc.id, state.run?.id); else if (state.view === "pool") showPool(); }
+function rerender() { if (state.view === "disc" && state.disc) showDiscipline(state.disc.id, state.run?.id); else if (state.view === "pool") showPool(); else if (state.view === "settings") showSettings(); }
 function signIn() {
   return new Promise(resolve => {
     const m = document.createElement("div"); m.className = "modal";
@@ -1000,6 +1046,7 @@ function signIn() {
 // ---------- start ----------
 $("newDiscBtn").onclick = () => showDisciplineForm(null);
 $("poolNav").onclick = showPool;
+$("setNav").onclick = showSettings;
 (async () => {
   await refreshAuth();
   await Promise.all([loadDisciplines(), loadPool()]);

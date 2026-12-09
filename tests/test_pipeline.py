@@ -85,6 +85,7 @@ def fake_claude(requests_seen):
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "settings", config.Settings(db_path=str(tmp_path / "t.db")))
+    monkeypatch.setattr(config, "BASE_SETTINGS", config.settings)
     for mod in (db, service, llm, openalex):
         if hasattr(mod, "settings"):
             monkeypatch.setattr(mod, "settings", config.settings)
@@ -719,3 +720,35 @@ def test_article_share_core_and_broad(env):
     judges = calls_by_kind["judge"]
     assert c.put(f"/api/disciplines/{d['id']}/subarea_aggregation", json={"peak_k": 2, "peak_share": 0.7, "adjacent_weight": 0.5}).json()["adjacent_weight"] == 0.5
     assert c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["scores"]["articles"] == 75.0 and calls_by_kind["judge"] == judges
+
+
+def test_settings_page(env, monkeypatch):
+    calls, seen = env
+    from app.main import app
+    from app import settings_admin
+    c = TestClient(app)
+    cfg = c.get("/api/settings").json()
+    names = {i["env"] for s in cfg["sections"] for i in s["items"]}
+    assert {"COLOR_RED_BELOW", "REVIEW_TOP_N", "MODEL_JUDGE", "SUBAREA_PEAK_K"} <= names
+    assert "ANTHROPIC_API_KEY" not in names and all(set(x) == {"env", "set"} for x in cfg["secrets"])
+    assert c.get("/api/status").json()["colors"] == {"red_below": 35, "green_from": 70}
+    # Change values; they apply at once in every module and win over .env.
+    r = c.put("/api/settings", json={"values": {"COLOR_RED_BELOW": 30, "REVIEW_TOP_N": 2, "MODEL_JUDGE": "claude-opus-5-5", "SCREEN_AI": False}})
+    assert r.status_code == 200, r.text
+    assert c.get("/api/status").json()["colors"]["red_below"] == 30
+    assert service.settings.review_top_n == 2 and screening_settings().screen_ai is False
+    assert service.settings.model_for("judge") == "claude-opus-5-5"
+    assert c.put("/api/settings", json={"values": {"ANTHROPIC_API_KEY": "x"}}).status_code == 422
+    assert c.put("/api/settings", json={"values": {"REVIEW_MODE": "sometimes"}}).status_code == 422
+    assert c.put("/api/settings", json={"values": {"DB_PATH": "/tmp/x"}}).status_code == 422
+    # Back to .env values.
+    c.put("/api/settings", json={"values": {"COLOR_RED_BELOW": None, "REVIEW_TOP_N": None, "MODEL_JUDGE": None, "SCREEN_AI": None}})
+    assert service.settings.review_top_n == 5 and service.settings.model_for("judge") == "claude-sonnet-5-5"
+    # Password protects reading settings too.
+    monkeypatch.setenv("ADMIN_PASSWORD", "pw")
+    assert TestClient(app).get("/api/settings").status_code == 401
+
+
+def screening_settings():
+    from app import screening
+    return screening.settings

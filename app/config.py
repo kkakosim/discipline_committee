@@ -70,6 +70,11 @@ class Settings:
     screen_ai_min: float = _float("SCREEN_AI_MIN", 40)
     # A ranking of the whole pool needs a confirmed shortlist once the pool is larger than this.
     screen_required_above: int = int(_float("SCREEN_REQUIRED_ABOVE", 40))
+    # A formal-title match at or above this counts as "same scientific field" for the legal test.
+    formal_same_field: float = _float("FORMAL_SAME_FIELD", 60)
+    # Score colours in the page: red below COLOR_RED_BELOW, orange up to COLOR_GREEN_FROM, green from there.
+    color_red_below: float = _float("COLOR_RED_BELOW", 35)
+    color_green_from: float = _float("COLOR_GREEN_FROM", 70)
 
     def elector_rules(self) -> str:
         """The rules text without <!-- comments -->, or "" if the file is missing."""
@@ -98,3 +103,57 @@ class Settings:
 
 
 settings = Settings()
+
+
+# ---------- the Settings page: which variables it shows and which it may change ----------
+# (env name, attribute or None for MODEL_<TASK>, type, min, max or choices, help). Secrets are never listed with values.
+SECTIONS = [
+    ("Models", [
+        ("CLAUDE_MODEL", "claude_model", "str", None, None, "Strong tier: subareas, the second check, Greek texts."),
+        ("CLAUDE_MODEL_MID", "claude_model_mid", "str", None, None, "Mid tier: first-pass scoring, formal-title match, baseline notes."),
+        ("CLAUDE_MODEL_FAST", "claude_model_fast", "str", None, None, "Cheap tier: name spellings, paper classification, screening."),
+        *[(f"MODEL_{t.upper()}", None, "str", None, None, f"Override for the '{t}' task (empty: its tier).") for t in TASKS],
+    ]),
+    ("Scoring defaults (each discipline can set its own)", [
+        ("WEIGHT_FORMAL", "weight_formal", "float", 0, 1, "Combined score: weight of the formal title."),
+        ("WEIGHT_SUBAREAS", "weight_subareas", "float", 0, 1, "Combined score: weight of the subarea analysis."),
+        ("WEIGHT_ARTICLES", "weight_articles", "float", 0, 1, "Combined score: weight of the article share."),
+        ("SUBAREA_PEAK_K", "subarea_peak_k", "int", 1, 10, "Subarea analysis: how many best subareas form the peak part."),
+        ("SUBAREA_PEAK_SHARE", "subarea_peak_share", "float", 0, 1, "Subarea analysis: share of the peak part (0 = plain weighted mean)."),
+        ("ARTICLE_ADJACENT_WEIGHT", "article_adjacent_weight", "float", 0, 1, "Article share: weight of adjacent papers (0 = core only)."),
+        ("AI_WEIGHT", "ai_weight", "float", 0, 1, "Per subarea: share of the AI score vs text similarity. Changing it re-scores rankings."),
+    ]),
+    ("Legal criteria", [
+        ("LEGAL_SHARE_BASIS", "legal_share_basis", "choice", ["core", "broad"], None, "Papers counted for the 50% test and the extensive record. Changing it re-scores rankings."),
+        ("EXTENSIVE_MIN_PAPERS", "extensive_min_papers", "int", 0, 1000, "In-field papers that count as an extensive published record."),
+        ("FORMAL_SAME_FIELD", "formal_same_field", "float", 0, 100, "Formal-title match at or above this counts as the same scientific field."),
+        ("ELECTOR_RULES_PATH", "elector_rules_path", "readonly", None, None, "File with the legal text sent to the AI (edit the file itself)."),
+    ]),
+    ("Second check (tiered scoring)", [
+        ("REVIEW_MODE", "review_mode", "choice", ["selected", "all", "off"], None, "Which first-pass scorings the strong model checks."),
+        ("REVIEW_TOP_N", "review_top_n", "int", 0, 100, "Check the top N of each ranking."),
+        ("REVIEW_THRESHOLD", "review_threshold", "float", 0, 100, "Check subarea scores near this value…"),
+        ("REVIEW_BAND", "review_band", "float", 0, 50, "…within this many points."),
+    ]),
+    ("Screening large pools", [
+        ("SCREEN_MIN_SIMILARITY", "screen_min_similarity", "float", 0, 100, "Free step: pass with paper similarity at least this."),
+        ("SCREEN_MIN_FORMAL", "screen_min_formal", "float", 0, 100, "Free step: or with a formal-title match at least this."),
+        ("SCREEN_MIN_KEEP", "screen_min_keep", "int", 0, 1000, "At least this many pass the free step."),
+        ("SCREEN_AI", "screen_ai", "bool", None, None, "Rate the profiles of those who pass with the cheap model."),
+        ("SCREEN_AI_MIN", "screen_ai_min", "float", 0, 100, "Rating needed to be suggested."),
+        ("SCREEN_REQUIRED_ABOVE", "screen_required_above", "int", 0, 100000, "A pool larger than this must be screened before ranking it whole."),
+    ]),
+    ("Papers and cache", [
+        ("CACHE_MAX_AGE_DAYS", "cache_max_age_days", "float", 0, 3650, "Papers older than this are fetched again on next use."),
+        ("MAX_WORKS_PER_AUTHOR", "max_works_per_author", "int", 1, 10000, "Cap on papers fetched per researcher (newest first)."),
+        ("EMBEDDING_MODEL", "embedding_model", "readonly", None, None, "Text-similarity model (needs a restart and reinstall to change)."),
+        ("DB_PATH", "db_path", "readonly", None, None, "Database file."),
+    ]),
+    ("Page", [
+        ("COLOR_RED_BELOW", "color_red_below", "float", 0, 100, "Scores below this are red."),
+        ("COLOR_GREEN_FROM", "color_green_from", "float", 0, 100, "Scores from this are green; in between orange."),
+    ]),
+]
+SECRETS = ["ANTHROPIC_API_KEY", "ANTHROPIC_WORKSPACE_ID", "OPENALEX_API_KEY", "ADMIN_PASSWORD"]
+BASE_SETTINGS = settings          # as read from .env at start-up
+BASE_MODEL_ENV = {f"MODEL_{t.upper()}": os.getenv(f"MODEL_{t.upper()}", "") for t in TASKS}

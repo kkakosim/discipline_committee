@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, db, experts, importer, llm, openalex, screening, service
+from . import auth, db, experts, importer, llm, openalex, screening, service, settings_admin
 from .config import settings
 
 STATIC = Path(__file__).parent / "static"
@@ -18,6 +18,7 @@ AUTHOR_ID = r"^A\d+$"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    settings_admin.apply()  # changes made on the Settings page override .env
     service.mark_interrupted_runs()
     service.resume_batch_runs()
     experts.mark_interrupted()
@@ -126,9 +127,27 @@ def index():
 @app.get("/api/status")
 def status(request: Request):
     from .config import TASKS
-    return {"auth_required": auth.enabled(), "can_edit": auth.valid(request.cookies.get(auth.COOKIE)),"model": settings.claude_model, "models": {t: settings.model_for(t) for t in TASKS},
-            "claude_key_configured": settings.llm_available,
-            "openalex_key_configured": bool(settings.openalex_api_key), "ai_weight": settings.ai_weight}
+    return {"auth_required": auth.enabled(), "can_edit": auth.valid(request.cookies.get(auth.COOKIE)),"model": service.settings.claude_model, "models": {t: service.settings.model_for(t) for t in TASKS},
+            "claude_key_configured": service.settings.llm_available,
+            "openalex_key_configured": bool(service.settings.openalex_api_key), "ai_weight": service.settings.ai_weight,
+            "colors": {"red_below": service.settings.color_red_below, "green_from": service.settings.color_green_from}}
+
+
+class SettingsIn(BaseModel):
+    values: dict[str, str | int | float | bool | None]
+
+
+@app.get("/api/settings")
+def get_settings():
+    return settings_admin.describe()
+
+
+@app.put("/api/settings")
+def put_settings(body: SettingsIn):
+    try:
+        return settings_admin.update(body.values)
+    except ValueError as e:
+        raise HTTPException(422, str(e))
 
 
 # ---- disciplines ----
