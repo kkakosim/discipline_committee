@@ -292,7 +292,8 @@ async function showDiscipline(id, runId) {
     </section>
 
     <section class="ed" id="rankSec">
-      <h4>Rank researchers against this discipline</h4>
+      <details id="rankDet" ${state.rankOpen || (sl && sl.length && !d.runs.length) ? "open" : ""}>
+      <summary style="cursor:pointer"><h4 style="display:inline">Rank researchers against this discipline</h4> <span class="meta">${d.runs.length ? "— to score researchers again or add some to a ranking" : sl && sl.length ? "— the shortlist is ready to rank" : "— when the researchers of this discipline are chosen"}</span></summary>
       <div class="choice">
         ${sl ? `<label><input type="radio" name="scope" value="all" checked> The confirmed shortlist (${sl.length} of ${state.pool.length})</label>`
           : `<label><input type="radio" name="scope" value="all" ${poolTooBig ? "disabled" : "checked"}> All researchers in the pool (${state.pool.length})${poolTooBig ? ` <span class="meta">— screen the pool first (more than ${scr.required_above})</span>` : ""}</label>`}
@@ -312,6 +313,7 @@ async function showDiscipline(id, runId) {
       <div class="meta">By default only researchers who are new, whose papers changed or whose discipline text changed are scored; the rest reuse their stored result.</div>
       ${state.pool.length ? "" : `<p class="meta">The pool is empty. Add researchers in <a href="#" id="toPool">Researcher pool</a> or with <b>Find researchers</b> below.</p>`}
       <div class="err" id="runErr"></div>
+      </details>
     </section>
 
     <section id="runSec" hidden>
@@ -357,6 +359,7 @@ async function showDiscipline(id, runId) {
     catch (e) { $("anErr").textContent = e.message; ev.target.disabled = false; ev.target.textContent = "Generate subareas"; }
   };
   $("subEditBtn").onclick = () => editSubareas(d, subareas);
+  $("rankDet").ontoggle = () => { state.rankOpen = $("rankDet").open; };
   $("idMode").value = d.identity_mode_effective;
   $("idMode").onchange = async () => {
     try { await api(`/api/disciplines/${d.id}/identity_mode`, { method: "PUT", json: { mode: $("idMode").value } });
@@ -598,7 +601,7 @@ function renderScreen() {
       <div class="meta">Confirmed ${fmtDate(sc.shortlist.confirmed_at)}. Screened ${fmtDate(sc.screened_at)}: pool ${sc.counts.pool}, suggested ${sc.counts.suggested}.${sc.current ? "" : ` <span class="err">The discipline text changed since this screening: screen again.</span>`}${sc.not_screened ? ` ${sc.not_screened} researchers in the pool were added after this screening.` : ""}</div>
       <div class="row" style="margin-top:6px"><button class="btn small" id="slRank">Rank now</button><button class="btn sec small" id="slEdit">Show screening table and edit the shortlist</button></div></div>`;
     $("slEdit").onclick = () => { state.scrOpen = true; renderScreen(); };
-    $("slRank").onclick = () => { const r = document.querySelector('input[name="scope"][value="all"]'); if (r && !r.disabled) { r.checked = true; r.dispatchEvent(new Event("change", { bubbles: true })); } $("rankSec").scrollIntoView({ behavior: "smooth" }); };
+    $("slRank").onclick = () => { const r = document.querySelector('input[name="scope"][value="all"]'); if (r && !r.disabled) { r.checked = true; r.dispatchEvent(new Event("change", { bubbles: true })); } state.rankOpen = true; $("rankDet").open = true; $("rankSec").scrollIntoView({ behavior: "smooth" }); };
     return;
   }
   const sel = state.scrSel || (state.scrSel = new Set(sc.shortlist ? sc.shortlist.author_ids : sc.rows.filter(r => r.suggested).map(r => r.author_id)));
