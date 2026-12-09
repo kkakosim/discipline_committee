@@ -172,6 +172,9 @@ All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex o
 | `POST /api/disciplines/{id}/shortlist/change` | `{add: [...], remove: [...]}` | Adds pool researchers to the shortlist (creating it) or removes them; no screening needed. |
 | `GET /api/runs/{run_id}` | | Status, `total`, `done`, `ranking` (sorted by overall %, errors last), `pending`, `baseline` (or null). With a baseline, ranking entries carry `is_baseline`, `above_baseline`, and when written `baseline_justification` or `baseline_error`. |
 | `POST /api/runs/{run_id}/baseline` | `{author_id: "A..." \| null}` | Sets the baseline (starts writing justifications in the background) or clears it with `null`. 404 if the run is unfinished or the researcher has no score in it. |
+| `POST /api/runs/{run_id}/retry` | – | Scores again, inside the same ranking, the researchers that failed or were never scored. 404 if nothing is missing, the run is still running, or the discipline text changed since. |
+| `POST /api/runs/{run_id}/merge` | `{other_run}` | Moves the other ranking's results into this one (its rows replace this ranking's rows for the same researchers) and deletes it. Both must be finished and use the same discipline text. |
+| `POST /api/disciplines/{did}/runs` with `into_run` | `{author_ids, into_run}` | Scores the selected researchers into an existing ranking instead of starting a new one. |
 | `GET /api/authors/search?q=&institution=` | name in Greek or Latin script (either order), ORCID iD or OpenAlex ID (min 3 chars); optional institution | `{variants, institution_en, results}`: up to 5 candidates scored like the import (§7.8.1), with `match_score`, `institution_match`, `suggested`, `top_works`, `in_pool`. |
 | `GET /api/pool` | | Pool members with `cached_papers`, `works_fetched_at`. |
 | `POST /api/pool` | `{author_id: "A..."}` | Fetches profile and papers, adds to pool. |
