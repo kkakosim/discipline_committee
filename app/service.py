@@ -1305,3 +1305,19 @@ def export_run_xlsx(run_id: int) -> tuple[bytes, str]:
     wb.save(buf)
     name = re.sub(r"[^\w\- ]+", "", d["title"])[:60].strip() or "ranking"
     return buf.getvalue(), f"{name} - ranking {run_id}.xlsx"
+
+
+def busy() -> dict:
+    """Work that a restart would interrupt (overnight batch rankings resume on their own and are not counted)."""
+    from . import screening
+    with db.connect() as c:
+        runs = c.execute("SELECT COUNT(*) FROM runs WHERE status NOT IN ('done', 'failed', 'interrupted') "
+                         "AND batch_json IS NULL").fetchone()[0]
+        baselines = c.execute("SELECT COUNT(*) FROM runs WHERE baseline_status = 'running'").fetchone()[0]
+        expert_texts = c.execute("SELECT COUNT(*) FROM discipline_experts WHERE status IN ('queued', 'running')").fetchone()[0]
+        imports = c.execute("SELECT COUNT(*) FROM imports WHERE status = 'matching'").fetchone()[0] + \
+            c.execute("SELECT COUNT(*) FROM import_rows WHERE status = 'adding'").fetchone()[0]
+    out = {"rankings": runs, "baselines": baselines, "expert_texts": expert_texts, "imports": imports,
+           "screenings": len(screening._running)}
+    out["any"] = any(out.values())
+    return out
