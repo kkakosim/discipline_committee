@@ -340,12 +340,17 @@ def export_experts(did: int):
 # ---- bulk import ----
 
 @app.post("/api/imports")
-async def create_import(request: Request, filename: str = "register.xlsx"):
+async def create_import(request: Request, filename: str = "register.xlsx", discipline_id: int | None = None,
+                        elector_type: str | None = None):
     data = await request.body()
     if not data or len(data) > 10 * 1024 * 1024:
         raise HTTPException(400, "Upload an .xlsx file of at most 10 MB")
+    if elector_type not in (None, "", "internal", "external"):
+        raise HTTPException(422, "elector_type must be internal or external")
     try:
-        return {"import_id": importer.create_import(filename[:200], data)}
+        return {"import_id": importer.create_import(filename[:200], data, discipline_id, elector_type or None)}
+    except service.NotFound as e:
+        raise HTTPException(404, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception:

@@ -419,6 +419,31 @@ def test_bulk_import_flow(env, monkeypatch):
     assert c.post(f"/api/imports/{iid}/add", json={"choices": {"1": "bad"}}).status_code == 422
     assert c.post("/api/imports", content=b"not a workbook").status_code == 400
 
+    # Import straight into a discipline: A10 (already in the pool) is matched without an OpenAlex search,
+    # added researchers join the shortlist, marked Internal there.
+    d2 = c.post("/api/disciplines", json={"title": "Αεροζόλ", "description": "Atmospheric aerosols and their formation processes."}).json()
+    searched = []
+    monkeypatch.setattr(openalex, "search_authors", lambda q, limit=10: searched.append(q) or search(q, limit))
+    assert c.post(f"/api/imports?filename=reg.xlsx&discipline_id=999", content=make_register_xlsx()).status_code == 404
+    iid2 = c.post(f"/api/imports?filename=reg.xlsx&discipline_id={d2['id']}&elector_type=internal", content=make_register_xlsx()).json()["import_id"]
+    for _ in range(200):
+        imp = c.get(f"/api/imports/{iid2}").json()
+        if imp["status"] != "matching":
+            break
+        time.sleep(0.02)
+    r1, r2 = imp["rows"]
+    assert imp["discipline_id"] == d2["id"] and r1["candidates"][0]["id"] == "A10" and r1["candidates"][0]["from_pool"]
+    assert not any("pandis" in q.lower() for q in searched) and any("angeli" in q.lower() for q in searched)
+    c.post(f"/api/imports/{iid2}/add", json={"choices": {"1": "A10", "2": "A20"}})
+    for _ in range(200):
+        imp = c.get(f"/api/imports/{iid2}").json()
+        if all(x["status"] in ("added", "skipped", "error") for x in imp["rows"]):
+            break
+        time.sleep(0.02)
+    sc = c.get(f"/api/disciplines/{d2['id']}/screen").json()
+    assert sorted(sc["shortlist"]["author_ids"]) == ["A10", "A20"]
+    assert db.elector_types(d2["id"]) == {"A10": "internal", "A20": "internal"}
+
 
 def test_spelling_cleanup_and_past_affiliation():
     from app import importer

@@ -208,13 +208,36 @@ def find_candidates(names: list[str], institution_en: str, institution_raw: str)
     return out
 
 
+def pool_match(pool: list[dict], names: list[str], institution_en: str, institution_raw: str) -> list[dict]:
+    """A researcher already in the pool who clearly fits the row (same rule as Suggested), so no OpenAlex search
+    is needed. Returns [] when none fits clearly."""
+    scored = sorted(((score_candidate(a, names, institution_en, institution_raw), a) for a in pool),
+                    key=lambda x: -x[0])[:2]
+    if not scored or scored[0][0] < 0.75:
+        return []
+    top_s, top = scored[0]
+    cur, past = institution_scores(top, institution_en, institution_raw)
+    inst = "current" if cur >= 0.8 else "past" if past >= 0.8 else "none"
+    if (institution_en or institution_raw) and inst != "current":
+        return []
+    if len(scored) > 1 and top_s - scored[1][0] < 0.1:
+        return []
+    return [{**top, "match_score": top_s, "institution_match": inst, "suggested": True, "from_pool": True,
+             "top_works": [{"title": w["title"], "year": w.get("year")} for w in
+                           sorted(db.get_works(top["id"]), key=lambda w: -(w.get("cited_by_count") or 0))[:2]]}]
+
+
 # ---------- import jobs ----------
 
-def create_import(filename: str, data: bytes) -> int:
+def create_import(filename: str, data: bytes, discipline_id: int | None = None, elector_type: str | None = None) -> int:
+    """discipline_id: everyone added from this import also joins that discipline's shortlist (with elector_type
+    there, when given and not set yet)."""
+    if discipline_id is not None:
+        service.get_discipline(discipline_id)
     rows = parse_excel(data)
     if not rows:
         raise ValueError("The sheet has a header but no researcher rows.")
-    import_id = db.create_import(filename, rows)
+    import_id = db.create_import(filename, rows, discipline_id, elector_type)
     threading.Thread(target=_match_all, args=(import_id,), daemon=True).start()
     return import_id
 
@@ -228,6 +251,11 @@ def _match_all(import_id: int) -> None:
             spell = llm.latin_spellings(brief)
         except llm.LLMError:
             spell = {}
+        pool = []
+        for aid in db.pool_ids():
+            a, _ = db.get_author(aid)
+            if a:
+                pool.append({**a, "id": aid})
         for r in rows:
             d, n = r["data"], r["row_no"]
             try:
@@ -238,7 +266,8 @@ def _match_all(import_id: int) -> None:
                 if fallback not in names:
                     names.append(fallback)
                 inst_en = s.institution_en if s else ""
-                cands = find_candidates(names, inst_en, d.get("institution", ""))
+                cands = pool_match(pool, names, inst_en, d.get("institution", "")) or \
+                    find_candidates(names, inst_en, d.get("institution", ""))
                 db.update_import_row(import_id, n, status="ready", variants_json=names, candidates_json=cands,
                                      institution_en=inst_en)
             except Exception as e:
@@ -314,10 +343,13 @@ def add_chosen(import_id: int, choices: dict[int, str | None], expert_discipline
     for n, aid in choices.items():
         if n in rows:
             db.update_import_row(import_id, n, status="adding" if aid else "skipped", chosen_author_id=aid, error=None)
-    threading.Thread(target=_add_all, args=(import_id, choices, rows, expert_discipline_id), daemon=True).start()
+    threading.Thread(target=_add_all, args=(import_id, choices, rows, expert_discipline_id,
+                                            imp.get("discipline_id"), imp.get("elector_type")), daemon=True).start()
 
 
-def _add_all(import_id: int, choices: dict[int, str | None], rows: dict, expert_did: int | None) -> None:
+def _add_all(import_id: int, choices: dict[int, str | None], rows: dict, expert_did: int | None,
+             shortlist_did: int | None = None, kind: str | None = None) -> None:
+    from . import screening
     for n, aid in choices.items():
         if not aid or n not in rows:
             continue
@@ -333,6 +365,10 @@ def _add_all(import_id: int, choices: dict[int, str | None], rows: dict, expert_
             # Register rows marked 'Ι' (same subject) can be marked as experts of a chosen discipline.
             if expert_did is not None and norm(d.get("same_or_related", "")) in ("Ι", "I"):
                 experts.mark(expert_did, aid)
+            if shortlist_did is not None:
+                screening.change_shortlist(shortlist_did, add=[aid])
+                if kind in ("internal", "external") and not db.get_elector_type(shortlist_did, aid):
+                    db.set_elector_type(shortlist_did, aid, kind)
             db.update_import_row(import_id, n, status="added")
         except Exception as e:
             traceback.print_exc()

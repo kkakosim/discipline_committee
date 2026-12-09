@@ -184,6 +184,10 @@ def connect():
             e_cols = {r[1] for r in conn.execute("PRAGMA table_info(discipline_experts)")}
             if "inputs_key" not in e_cols:  # what the Greek text was written from; differs -> outdated
                 conn.execute("ALTER TABLE discipline_experts ADD COLUMN inputs_key TEXT")
+            i_cols = {r[1] for r in conn.execute("PRAGMA table_info(imports)")}
+            for col in ("discipline_id INTEGER", "elector_type TEXT"):  # import into a discipline's shortlist
+                if col.split()[0] not in i_cols:
+                    conn.execute(f"ALTER TABLE imports ADD COLUMN {col}")
             run_cols = {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
             for col in ("baseline_author_id TEXT", "baseline_status TEXT", "baseline_error TEXT", "batch_json TEXT",
                         "options_json TEXT"):
@@ -601,10 +605,10 @@ def list_experts(did: int) -> list[dict]:
 
 # ---------- bulk imports ----------
 
-def create_import(filename: str, rows: list[dict]) -> int:
+def create_import(filename: str, rows: list[dict], discipline_id: int | None = None, elector_type: str | None = None) -> int:
     with connect() as c:
-        iid = c.execute("INSERT INTO imports (filename, status, created_at) VALUES (?, 'matching', ?)",
-                        (filename, time.time())).lastrowid
+        iid = c.execute("INSERT INTO imports (filename, status, created_at, discipline_id, elector_type) VALUES (?, 'matching', ?, ?, ?)",
+                        (filename, time.time(), discipline_id, elector_type)).lastrowid
         c.executemany("INSERT INTO import_rows (import_id, row_no, data_json, status) VALUES (?, ?, ?, 'pending')",
                       [(iid, r["row_no"], json.dumps(r, ensure_ascii=False)) for r in rows])
     return iid

@@ -264,6 +264,14 @@ async function showDiscipline(id, runId) {
       </div>
     </section>
 
+    <section class="ed">
+      <div class="spread">
+        <div><h4>Import researchers from Excel</h4><div class="meta">Upload a register (same format as in the pool page). Researchers already in the pool are matched to their record without a new search; the others are matched in OpenAlex for you to confirm. Everyone you add joins this discipline's shortlist, ready to rank.</div></div>
+      </div>
+      <div class="row"><input type="file" id="dXlsx" accept=".xlsx"><select id="dKind"><option value="">Internal / External: leave unset</option><option value="external">Mark them External here</option><option value="internal">Mark them Internal here</option></select><button class="btn sec" id="dUp">Upload and match</button></div>
+      <div class="err" id="dUpErr"></div>
+    </section>
+
     <section class="ed" id="scrSec">
       <div class="spread">
         <div><h4>Screen the pool</h4><div class="meta">Before a ranking, narrow a large pool to a shortlist. Step 1 is free: each researcher's stored papers are compared with the subareas, and the APELLA subject with the discipline's title. Step 2 sends only the researchers who pass to the cheapest model, as short profiles (topics, keywords, most cited titles; no abstracts). You then confirm the shortlist, and rankings and re-scoring cover only it.</div></div>
@@ -353,6 +361,16 @@ async function showDiscipline(id, runId) {
     if (!add.length) { $("pickMsg").textContent = "Tick researchers first."; return; }
     await api(`/api/disciplines/${id}/shortlist/change`, { method: "POST", json: { add } });
     showDiscipline(id, state.run?.id);
+  };
+  $("dUp").onclick = async () => {
+    const f = $("dXlsx").files[0]; $("dUpErr").textContent = "";
+    if (!f) { $("dUpErr").textContent = "Choose an .xlsx file first."; return; }
+    $("dUp").disabled = true; $("dUp").textContent = "Uploading…";
+    try {
+      const r = await fetch(`/api/imports?filename=${encodeURIComponent(f.name)}&discipline_id=${id}&elector_type=${$("dKind").value}`, { method: "POST", body: f });
+      const body = await r.json(); if (!r.ok) throw new Error(body.detail || r.statusText);
+      showImport(body.import_id);
+    } catch (e) { $("dUpErr").textContent = e.message; $("dUp").disabled = false; $("dUp").textContent = "Upload and match"; }
   };
   $("scrBtn").onclick = async () => {
     $("scrErr").textContent = "";
@@ -911,9 +929,10 @@ async function renderImport() {
   $("impHead").innerHTML = `
     <div class="spread"><div><h2>Import: ${esc(imp.filename)}</h2>
       <div class="meta">${imp.rows.length} rows · ${imp.status === "matching" ? `matching ${matched} of ${imp.rows.length}…` : esc(imp.status)} · ${imp.rows.filter(r => r.status === "added").length} added</div></div>
-      <div class="row"><button class="btn sec small" id="impBack">Back to pool</button><button class="btn danger small" id="impDel">Delete import</button></div></div>
+      <div class="row"><button class="btn sec small" id="impBack">${imp.discipline_id ? "Back to the discipline" : "Back to pool"}</button><button class="btn danger small" id="impDel">Delete import</button></div></div>
     ${imp.status === "matching" ? `<div class="progress"><div style="width:${Math.round(100 * matched / imp.rows.length)}%"></div></div>` : ""}
     ${imp.error ? `<div class="err">${esc(imp.error)}</div>` : ""}
+    ${imp.discipline_id ? `<div class="banner">Researchers you add from this file join the shortlist of <b>${esc((state.disciplines.find(x => x.id === imp.discipline_id) || {}).title || "the discipline")}</b>${imp.elector_type ? ` as <b>${imp.elector_type === "external" ? "External" : "Internal"}</b>` : ""}. Rows matching someone already in the pool were not searched again.</div>` : ""}
     <p class="meta">For each row pick the researcher it refers to, or "Not in this list" to skip it. Names were transliterated from Greek and candidates ranked by name and institution; <b>Suggested</b> marks a clear best match. Nothing is added until you click <b>Add selected</b>. Each added researcher gets the register's member subject as their APELLA field.</p>
     <div class="stickybar row">
       <button class="btn sec small" id="pickSug">Select all suggested</button>
@@ -923,7 +942,7 @@ async function renderImport() {
     </div>`;
   const editing = document.activeElement && document.activeElement.closest && document.activeElement.closest("#impBody");
   if (!editing) $("impBody").innerHTML = `<table><thead><tr><th>#</th><th style="width:32%">Register entry</th><th>OpenAlex candidates</th></tr></thead><tbody>${imp.rows.map(r => importRow(r, ch)).join("")}</tbody></table>`;
-  $("impBack").onclick = showPool;
+  $("impBack").onclick = () => imp.discipline_id ? showDiscipline(imp.discipline_id) : showPool();
   $("impDel").onclick = async () => { if (!window.confirm("Delete this import? Researchers already added stay in the pool.")) return; await api(`/api/imports/${id}`, { method: "DELETE" }); showPool(); };
   $("pickSug").onclick = () => { imp.rows.forEach(r => { const s = r.candidates.find(c => c.suggested); if (s && !["added", "skipped"].includes(r.status) && !(r.row_no in ch)) ch[r.row_no] = s.id; }); renderImport(); };
   $("impAdd").onclick = async () => {
@@ -951,7 +970,7 @@ function importRow(r, ch) {
   const chosen = r.row_no in ch ? ch[r.row_no] : (r.chosen_author_id ?? undefined);
   const cands = r.candidates.map(c => `
     <label class="cand ${chosen === c.id ? "sel" : ""}"><input type="radio" name="r${r.row_no}" data-row="${r.row_no}" value="${esc(c.id)}" ${chosen === c.id ? "checked" : ""} ${done ? "disabled" : ""}>
-      <div><b>${esc(c.name)}</b> ${c.suggested ? `<span class="badge above">Suggested</span>` : ""} ${c.in_pool ? `<span class="badge base">In pool</span>` : ""} <span class="score">match ${Math.round(c.match_score * 100)}%</span>
+      <div><b>${esc(c.name)}</b> ${c.suggested ? `<span class="badge above">Suggested</span>` : ""} ${c.in_pool ? `<span class="badge base">${c.from_pool ? "Already in the pool (not searched again)" : "In pool"}</span>` : ""} <span class="score">match ${Math.round(c.match_score * 100)}%</span>
         <div class="meta">${esc(c.institutions.join("; ") || (c.past_institutions || []).slice(0, 2).join("; ") || "Institution unknown")}${c.orcid ? " · ORCID " + esc(c.orcid) : ""} · ${c.works_count} works · ${c.cited_by_count} citations</div>
         ${c.institution_match === "past" ? `<div class="meta warn">The register's institution matches only a past affiliation (${esc((c.past_institutions || []).slice(0, 3).join("; "))}). Check it is the same person.</div>` : ""}
         <div class="meta">${esc(c.top_topics.slice(0, 3).join(", "))}</div>

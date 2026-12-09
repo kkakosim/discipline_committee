@@ -180,7 +180,7 @@ All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex o
 | `PUT /api/disciplines/{did}/weights` | `{formal, subareas, articles}` or no body | Stores the combined-score balance (normalized to sum 1); no body resets to the `.env` default. |
 | `PUT /api/authors/{author_id}/apella` | `{apella_field: str \| null}` | Sets the researcher's APELLA subject (max 500 chars). |
 | `GET /api/disciplines/{id}/experts` | | `{results: [expert]}` (§7.7). |
-| `POST /api/imports?filename=` | raw .xlsx bytes (max 10 MB) | `{import_id}`; parsing is immediate, matching runs in the background. |
+| `POST /api/imports?filename=&discipline_id=&elector_type=` | raw .xlsx bytes (max 10 MB) | `{import_id}`; parsing is immediate, matching runs in the background. With `discipline_id`, everyone added joins that discipline's shortlist (and gets `elector_type` there if given and unset). |
 | `GET /api/imports` | | Recent imports with row and added counts. |
 | `GET /api/imports/{id}` | | Import with `rows[] {row_no, data, status, variants, institution_en, candidates[], chosen_author_id, error}`; candidates carry `match_score`, `suggested`, `top_works`, `in_pool`. |
 | `POST /api/imports/{id}/rows/{row_no}/search` | `{q}` | Replaces the row's candidates with a manual search (name, ORCID or OpenAlex ID). |
@@ -392,6 +392,13 @@ included, in the order they were marked.
 
 Import state lives in `imports` and `import_rows`; a restart marks unfinished matching or adding as
 interrupted.
+
+**Import into a discipline.** The discipline page has its own *Import researchers from Excel*: the
+same parsing and review, but rows that clearly match a researcher already in the pool (same rule as
+Suggested: score ≥ 0.75, current institution when one is given, no close rival) are matched to that
+record with no OpenAlex search (`importer.pool_match`, candidate flagged `from_pool`). Everyone added
+joins the discipline's shortlist, optionally marked Internal or External there (`imports.discipline_id`,
+`imports.elector_type`).
 
 #### 7.8.1 Single-researcher search (`importer.search_person`)
 
@@ -617,7 +624,7 @@ so the next ranking re-scores.
 | `discipline_experts` | (`discipline_id`, `author_id`) PK, `status`, `error`, `stats_json`, `heading_name`, `heading_institution`, `justification`, `indicative_json`, `edited`, `created_at`, `updated_at` | Subject matter experts per discipline. |
 | `discipline_members` | (`discipline_id`, `author_id`) PK, `elector_type` | Internal / external per discipline. A one-time migration copied the old global value to every discipline the researcher appeared in (a ranking or the expert list). |
 | `formal_matches` | (`discipline_id`, `text_key`, `apella_norm`) PK, `score`, `reason`, `created_at` | Cached formal-subject matches; `text_key` hashes the discipline text, rules and model. |
-| `imports` | `id` PK, `filename`, `status` (matching / ready / failed), `error`, `created_at` | Bulk imports. |
+| `imports` | `id` PK, `filename`, `status` (matching / ready / failed), `error`, `created_at`, `discipline_id`, `elector_type` | Bulk imports; the last two for imports into a discipline's shortlist. |
 | `import_rows` | (`import_id`, `row_no`) PK, `data_json`, `status`, `variants_json`, `institution_en`, `candidates_json`, `chosen_author_id`, `error` | Row status: pending, ready, error, adding, added, skipped. |
 | `baseline_notes` | (`run_id`, `baseline_author_id`, `author_id`) PK, `justification`, `error`, `created_at` | Relevance justifications for researchers at or above a baseline. |
 | `results` | `id` PK, `run_id`, `discipline_id`, `discipline_key`, `author_id`, `status` (done/error), `overall_percent`, `result_json`, `error`, `created_at` | Indexed on (`discipline_key`, `author_id`, `status`) and `run_id`. |
