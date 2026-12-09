@@ -4,7 +4,8 @@ from dataclasses import dataclass
 
 from dotenv import load_dotenv
 
-load_dotenv()
+if not os.getenv("MATCHER_IGNORE_DOTENV"):  # set by the tests, so a local .env can't change them
+    load_dotenv()
 
 
 def _float(name: str, default: float) -> float:

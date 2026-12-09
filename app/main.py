@@ -297,6 +297,12 @@ def retry_run(run_id: int):
     return {"run_id": _guard(service.retry_failed, run_id)}
 
 
+@app.delete("/api/runs/{run_id}")
+def delete_run(run_id: int):
+    _guard(service.delete_run, run_id)
+    return {"deleted": run_id}
+
+
 @app.post("/api/runs/{run_id}/merge")
 def merge_run(run_id: int, body: MergeIn):
     _guard(service.merge_runs, run_id, body.other_run)

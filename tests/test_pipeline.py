@@ -832,3 +832,17 @@ def test_cut_off_answers_are_retried_and_split(env, monkeypatch):
     monkeypatch.setattr(llm, "_parse", fake_parse)
     v = llm.classify_papers("Robot learning", papers)
     assert len(v) == 100 and sizes == [100, 100, 50, 50]   # retried once, then split in two
+
+
+def test_delete_ranking_keeps_scores(env):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    c.post("/api/pool", json={"author_id": "A1"})
+    run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+    judges = calls_by_kind["judge"]
+    assert c.delete(f"/api/runs/{run['id']}").status_code == 200
+    assert c.get(f"/api/disciplines/{d['id']}").json()["runs"] == []
+    run2 = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+    assert run2["ranking"][0]["status"] == "done" and calls_by_kind["judge"] == judges   # reused, no new AI call

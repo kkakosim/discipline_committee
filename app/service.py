@@ -615,6 +615,15 @@ def retry_failed(run_id: int) -> int:
     return add_to_run(run_id, ids)
 
 
+def delete_run(run_id: int) -> None:
+    run = db.get_run(run_id)
+    if run is None:
+        raise NotFound("Ranking not found")
+    if run["status"] not in RUN_FINISHED:
+        raise NotFound("This ranking is still running: wait until it ends.")
+    db.delete_run(run_id)
+
+
 def merge_runs(into: int, other: int) -> None:
     if into == other:
         raise NotFound("Choose a different ranking to merge.")

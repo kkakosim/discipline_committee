@@ -487,6 +487,16 @@ def update_result(run_id: int, author_id: str, result: dict) -> None:
                   (result.get("overall_percent"), json.dumps(result), run_id, author_id))
 
 
+def delete_run(run_id: int) -> None:
+    """Remove a ranking. Its successful scorings stay as stored results (detached from the ranking), so a later
+    ranking can reuse them without new AI calls; its failures are dropped."""
+    with connect() as c:
+        c.execute("DELETE FROM results WHERE run_id = ? AND status != 'done'", (run_id,))
+        c.execute("UPDATE results SET run_id = NULL WHERE run_id = ?", (run_id,))
+        c.execute("DELETE FROM baseline_notes WHERE run_id = ?", (run_id,))
+        c.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+
+
 def delete_run_results(run_id: int, author_ids: list[str]) -> None:
     """Forget a ranking's rows for these researchers (before they are scored into it again)."""
     with connect() as c:

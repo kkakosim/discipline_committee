@@ -613,6 +613,7 @@ function renderListing() {
   const extra = Object.values(experts).filter(e => !inRun.has(e.author_id)).sort((p, q) => p.order - q.order);
   const members = sl.filter(a => !inRun.has(a) && !experts[a]).map(a => state.pool.find(p => p.id === a)).filter(Boolean);
   const mergeable = r ? (state.disc.runs || []).filter(x => x.id !== r.id && x.discipline_key === r.discipline_key && ["done", "failed", "interrupted"].includes(x.status)) : [];
+  const others = r ? (state.disc.runs || []).filter(x => x.id !== r.id && ["done", "failed", "interrupted"].includes(x.status)) : [];
   $("runSec").hidden = !r && !extra.length && !members.length;
   $("runTitle").textContent = running ? "Ranking in progress" : r ? "Researchers" : "Researchers of this discipline";
   const memberNote = members.length ? `<div class="meta" style="margin:6px 0">${members.length} on this discipline's list ${r ? "are not in this ranking" : "are not ranked yet"}: use <b>Rank</b> with <b>The confirmed shortlist</b> to score them.</div>` : "";
@@ -630,9 +631,18 @@ function renderListing() {
     ${errs.length ? `<div style="margin-top:10px">${errs.map(x => `<div class="err">${esc(x.name)}: ${esc(x.error)}</div>`).join("")}</div>` : ""}
     ${!running && r.total > ok.length ? `<div class="row ed" style="margin-top:8px"><button class="btn small" id="retryRun">Retry the ${r.total - ok.length} not scored, in this ranking</button><span class="meta">They are added to this list; nothing else is scored again.</span><span class="err" id="retryErr"></span></div>` : ""}
     ${!running && mergeable.length ? `<div class="row ed meta" style="margin-top:8px">Merge another ranking into this one: <select id="mergePick">${mergeable.map(x => `<option value="${x.id}">${fmtDate(x.created_at)} · ${x.total} researchers</option>`).join("")}</select><button class="btn sec small" id="mergeBtn">Merge</button><span class="err" id="mergeErr"></span></div>` : ""}
+    ${!running ? `<div class="row ed meta" style="margin-top:8px"><button class="btn sec small" id="delRun">Delete this ranking</button>${others.length ? `<button class="btn sec small" id="delOthers">Delete the ${others.length} other ranking${others.length > 1 ? "s" : ""} of this discipline</button>` : ""}<span>Scores already paid for are kept and reused by later rankings.</span><span class="err" id="delErr"></span></div>` : ""}
     ${running && r.pending.length ? `<div class="meta" style="margin-top:8px">Waiting: ${r.pending.map(p => esc(p.name)).join(", ")}</div>` : ""}`;
   if ($("retryRun")) $("retryRun").onclick = async () => {
     try { await api(`/api/runs/${runId}/retry`, { method: "POST" }); showDiscipline(state.disc.id, runId); } catch (e) { $("retryErr").textContent = e.message; }
+  };
+  if ($("delRun")) $("delRun").onclick = async () => {
+    if (!window.confirm("Delete this ranking? The scores stay stored and are reused by later rankings.")) return;
+    try { await api(`/api/runs/${runId}`, { method: "DELETE" }); showDiscipline(state.disc.id); } catch (e) { $("delErr").textContent = e.message; }
+  };
+  if ($("delOthers")) $("delOthers").onclick = async () => {
+    if (!window.confirm(`Delete the ${others.length} other ranking(s) of this discipline and keep only this one?`)) return;
+    try { for (const x of others) await api(`/api/runs/${x.id}`, { method: "DELETE" }); showDiscipline(state.disc.id, runId); } catch (e) { $("delErr").textContent = e.message; }
   };
   if ($("mergeBtn")) $("mergeBtn").onclick = async () => {
     try { await api(`/api/runs/${runId}/merge`, { method: "POST", json: { other_run: +$("mergePick").value } }); showDiscipline(state.disc.id, runId); } catch (e) { $("mergeErr").textContent = e.message; }
