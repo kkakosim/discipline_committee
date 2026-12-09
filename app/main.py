@@ -214,6 +214,22 @@ def delete_discipline(did: int):
     return {"ok": True}
 
 
+class SubareaIn(BaseModel):
+    name: str
+    description: str = ""
+    weight: float = 0
+    keywords: list[str] | str = []
+
+
+class SubareasIn(BaseModel):
+    subareas: list[SubareaIn] | None = None   # None: back to the subareas Claude generates
+
+
+@app.put("/api/disciplines/{did}/subareas")
+def put_subareas(did: int, body: SubareasIn):
+    return _guard(service.set_subareas, did, [s.model_dump() for s in body.subareas] if body.subareas is not None else None)
+
+
 @app.post("/api/disciplines/{did}/analyze")
 def analyze_discipline(did: int):
     d = _guard(service.get_discipline, did)

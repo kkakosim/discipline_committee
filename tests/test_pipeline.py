@@ -867,3 +867,26 @@ def test_declined_classification_falls_back_then_leaves_papers_unclassified(env,
     v = llm.classify_papers("Robot learning", papers)
     assert "W30" in v and "W3" not in v           # W30 via the fallback model; W3's small chunk left out
     assert 30 <= len(v) < 40 and (mid, 40) in used
+
+
+def test_subareas_entered_by_hand(env):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    c.post("/api/pool", json={"author_id": "A1"})
+    wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+    key = c.get(f"/api/disciplines/{d['id']}").json()["key"]
+    assert c.put(f"/api/disciplines/{d['id']}/subareas", json={"subareas": [{"name": "A"}, {"name": "a"}]}).status_code == 404
+    dd = c.put(f"/api/disciplines/{d['id']}/subareas", json={"subareas": [
+        {"name": "Grasping", "description": "Robotic grasping", "keywords": "grasp, gripper"},
+        {"name": "Perception", "description": "Robot vision", "weight": 0}]}).json()
+    assert [s["weight"] for s in dd["subareas_manual"]["subareas"]] == [0.5, 0.5] and dd["key"] != key
+    assert dd["subareas_manual"]["subareas"][0]["keywords"] == ["grasp", "gripper"]
+    decomposes, judges = calls_by_kind["decompose"], calls_by_kind["judge"]
+    run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+    assert calls_by_kind["judge"] == judges + 1 and calls_by_kind["decompose"] == decomposes   # scored again, nothing generated
+    assert [s["name"] for s in run["ranking"][0]["result"]["subareas"]] == ["Grasping", "Perception"]
+    # Back to Claude's subareas
+    dd = c.put(f"/api/disciplines/{d['id']}/subareas", json={"subareas": None}).json()
+    assert dd["subareas_manual"] is None and dd["key"] == key

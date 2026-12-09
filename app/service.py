@@ -61,12 +61,19 @@ def discipline_key(d: dict) -> str:
     # made before tiering still match.
     raw = (f"{d['title']}\n{d['description']}\n{settings.claude_model}\n{settings.ai_weight}\n"
            f"{hashlib.sha1(settings.elector_rules().encode()).hexdigest()}\n{settings.legal_share_basis}")
+    if d.get("subareas_manual"):  # subareas set by hand are part of what a result depends on
+        raw += "\nmanual:" + json.dumps(d["subareas_manual"], sort_keys=True, ensure_ascii=False)
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
 def ensure_decomposition(d: dict) -> llm.FieldDecomposition:
     """Subareas for the discipline's current text; re-generated only after an edit."""
     key = discipline_key(d)
+    if d.get("subareas_manual"):
+        decomp = llm.FieldDecomposition.model_validate(d["subareas_manual"])
+        if d.get("decomposition_key") != key:
+            db.save_decomposition(d["id"], key, decomp.model_dump())
+        return decomp
     if d.get("decomposition") and d.get("decomposition_key") == key:
         return llm.FieldDecomposition.model_validate(d["decomposition"])
     decomp = llm.decompose_field(f"{d['title']}\n\n{d['description']}")
@@ -78,6 +85,40 @@ def ensure_decomposition(d: dict) -> llm.FieldDecomposition:
         seen.add(s.name.strip().lower())
     db.save_decomposition(d["id"], key, decomp.model_dump())
     return decomp
+
+
+MAX_SUBAREAS = 15
+
+
+def set_subareas(did: int, subareas: list[dict] | None) -> dict:
+    """Subareas entered by hand (name, description, importance weight, keywords), or None to go back to the ones
+    Claude generates from the text. Weights are relative (any scale); empty or zero everywhere means equal."""
+    d = get_discipline(did)
+    if subareas is None:
+        db.set_manual_subareas(did, None)
+        return get_discipline(did)
+    rows, seen = [], set()
+    for s in subareas:
+        name = (s.get("name") or "").strip()
+        if not name:
+            continue
+        if name.lower() in seen:
+            raise NotFound(f"Two subareas are called “{name}”: names must differ.")
+        seen.add(name.lower())
+        kw = s.get("keywords") or []
+        if isinstance(kw, str):
+            kw = [k.strip() for k in kw.split(",")]
+        rows.append({"name": name, "description": (s.get("description") or "").strip() or name,
+                     "weight": max(0.0, float(s.get("weight") or 0)), "keywords": [k for k in kw if k][:12]})
+    if not rows:
+        raise NotFound("Enter at least one subarea.")
+    if len(rows) > MAX_SUBAREAS:
+        raise NotFound(f"At most {MAX_SUBAREAS} subareas.")
+    total = sum(r["weight"] for r in rows)
+    for r in rows:
+        r["weight"] = round(r["weight"] / total, 4) if total else round(1 / len(rows), 4)
+    db.set_manual_subareas(did, {"field_name": d["title"], "subareas": rows})
+    return get_discipline(did)
 
 
 def get_discipline(did: int) -> dict:
