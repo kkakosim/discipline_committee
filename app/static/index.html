@@ -1123,9 +1123,7 @@ $("setNav").onclick = showSettings;
 (async () => {
   await refreshAuth();
   await Promise.all([loadDisciplines(), loadPool()]);
-  if (state.disciplines.length) showDiscipline(state.disciplines[0].id);
-  else if (!state.pool.length && state.canEdit) showDisciplineForm(null);
-  else showPool();
+  showPool();  // the researcher pool is the landing page
 })();
 </script>
 </body>
