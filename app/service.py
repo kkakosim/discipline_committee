@@ -177,6 +177,7 @@ def assess_one(d: dict, decomp: llm.FieldDecomposition, author_id: str, force_re
     if not force_refresh:
         prev = db.find_result(d["key"], author_id, not_before=cache["fetched_at"] or 0)
         if prev:
+            formal_match_safe(d, db.get_apella_field(author_id))  # cheap, cached; may be new for this subject
             return prev, True
     result = score_author(author, works, decomp, f"{d['title']}\n\n{d['description']}")
     result["cache"] = cache
