@@ -69,7 +69,7 @@ The tests fake both OpenAlex and Claude, so they need no network or key.
 
 ## Notes and open choices
 
-- **Model**: `claude-opus-5-5` by default (`CLAUDE_MODEL`). Each assessment makes two Claude calls.
+- **Models**: chosen per task to save cost. Opus 5.5 (`CLAUDE_MODEL`) for decomposition, judging and Greek texts; Sonnet 5.5 (`CLAUDE_MODEL_MID`) for baseline notes; Haiku 5.5 (`CLAUDE_MODEL_FAST`) for name spellings and paper classification. Override any task with `MODEL_<TASK>` in `.env` (see spec §7.10).
   If Claude declines a request, the API's server-side fallback retries it on another model.
 - **Google Scholar** has no public API, so Scholar profiles cannot be used directly; ORCID iDs work.
 - The similarity-to-percent calibration (`CALIBRATION` in `app/embeddings.py`) is a first guess and

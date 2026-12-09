@@ -89,7 +89,9 @@ def index():
 
 @app.get("/api/status")
 def status():
-    return {"model": settings.claude_model, "claude_key_configured": settings.llm_available,
+    from .config import TASKS
+    return {"model": settings.claude_model, "models": {t: settings.model_for(t) for t in TASKS},
+            "claude_key_configured": settings.llm_available,
             "openalex_key_configured": bool(settings.openalex_api_key), "ai_weight": settings.ai_weight}
 
 

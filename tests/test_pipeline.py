@@ -147,6 +147,7 @@ def test_discipline_pool_and_ranking(env):
     assert r["baseline"]["name"] == "Ada Lovelace"
     assert rows["A1"]["is_baseline"] and not rows["A1"]["above_baseline"]
     assert rows["A2"]["above_baseline"] and rows["A2"]["baseline_justification"] == BASELINE_TEXT[0]
+    assert next(b for b in seen if "justification_input" in b["messages"][0]["content"])["model"] == "claude-sonnet-5-5"
     # A justification that names the baseline is rejected (after one retry).
     c.post(f"/api/runs/{rid}/baseline", json={"author_id": None})
     BASELINE_TEXT[0] = "Like Okafor, this person is relevant."
@@ -280,6 +281,7 @@ def test_parse_register_and_transliterate():
 
 
 def test_bulk_import_flow(env, monkeypatch):
+    calls, seen = env
     from app.main import app
     c = TestClient(app)
     people = {
@@ -332,5 +334,11 @@ def test_bulk_import_flow(env, monkeypatch):
             break
         time.sleep(0.02)
     assert [e["author_id"] for e in ex] == ["A10"]
+    spell = next(b for b in seen if b["messages"][0]["content"].startswith("<rows>"))
+    assert spell["model"] == "claude-haiku-5-5" and "fallbacks" not in spell
+    classify = next(b for b in seen if "<papers>" in b["messages"][0]["content"])
+    assert classify["model"] == "claude-haiku-5-5"
+    expert = next(b for b in seen if b["messages"][0]["content"].startswith("<input>"))
+    assert expert["model"] == "claude-opus-5-5" and expert["fallbacks"] == "default"
     assert c.post(f"/api/imports/{iid}/add", json={"choices": {"1": "bad"}}).status_code == 422
     assert c.post("/api/imports", content=b"not a workbook").status_code == 400

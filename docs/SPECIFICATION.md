@@ -43,7 +43,7 @@ Target deployment: run locally for testing, then on an Ubuntu server for a small
 | Score method | Both AI judgment and text similarity, blended per subarea (default 60% AI / 40% similarity). |
 | "All researchers" | Means the saved researcher pool, not all of OpenAlex. The **Find researchers** feature suggests OpenAlex authors to add. A run can be limited to selected researchers. |
 | Disciplines | Saved with a title and description; editable; subareas are regenerated after an edit. |
-| LLM | Claude, default model `claude-opus-5-5`. |
+| LLM | Claude, model chosen per task (§7.10): Opus 5.5 where quality matters, Sonnet 5.5 for baseline notes, Haiku 5.5 for light tasks. |
 | Subject matter experts | Marked manually per discipline. For each, Claude counts the papers inside the discipline (from titles, venues, keywords) and writes a Greek-only justification following the committee's sample document (structure and style only; the sample was for another discipline). Bibliometrics come from OpenAlex, not Scopus. |
 | APELLA field | Every researcher has an optional free-text field with the formal subject of their discipline as listed in the APELLA system; the Greek justification uses it where the template states the researcher's subject. |
 | Bulk import | Excel upload in the format of the register of external electors. Google Scholar has no API, so candidates come from OpenAlex: Claude proposes likely English spellings of Greek names (ELOT 743 transliteration as fallback) and the English institution name; candidates are ranked by name and institution and shown with affiliations, topics and top papers. The user picks one per row, skips it, or searches by hand; nothing is added without confirmation. |
@@ -113,7 +113,10 @@ All are read once at import time from the environment or `.env`.
 |---|---|---|
 | `ANTHROPIC_API_KEY` | (none) | Claude API key. Required for decomposition and scoring. |
 | `ANTHROPIC_WORKSPACE_ID` | (none) | Needed only when the key is not scoped to a workspace; sent as the `anthropic-workspace-id` header. |
-| `CLAUDE_MODEL` | `claude-opus-5-5` | Model for both Claude calls. |
+| `CLAUDE_MODEL` | `claude-opus-5-5` | Strong tier: decomposition, judging, Greek texts. |
+| `CLAUDE_MODEL_MID` | `claude-sonnet-5-5` | Mid tier: baseline justifications. |
+| `CLAUDE_MODEL_FAST` | `claude-haiku-5-5` | Cheap tier: Latin spellings of Greek names, paper-in-field classification. |
+| `MODEL_<TASK>` | empty | Per-task override, e.g. `MODEL_CLASSIFY=claude-opus-5-5`. Tasks: DECOMPOSE, JUDGE, BASELINE, CLASSIFY, GREEK_SUMMARY, GREEK_EXPERT, SPELLING. |
 | `OPENALEX_API_KEY` | (none) | Optional. Raises the daily OpenAlex budget 10x and enables cursor paging. Sent as `Authorization: Bearer`. |
 | `DB_PATH` | `data/cache.sqlite3` | SQLite file (directory is created). |
 | `CACHE_MAX_AGE_DAYS` | `30` | Papers older than this are re-fetched on next use. |
@@ -230,7 +233,7 @@ unparseable answers, auth, rate-limit, API and connection errors all become `LLM
 
 ### 7.5 Result reuse
 
-The discipline key is `sha1(title, description, CLAUDE_MODEL, AI_WEIGHT)[:16]`. A researcher is
+The discipline key is `sha1(title, description, model for the judge task, AI_WEIGHT)[:16]`. A researcher is
 not re-scored (no Claude call) if a successful result exists with the same key, created after
 that researcher's papers were last fetched, unless `force_refresh` is set. Editing a discipline,
 changing the model or `AI_WEIGHT`, or re-fetching papers therefore triggers re-scoring.
@@ -331,6 +334,25 @@ Each author's count is divided by the top count for that subarea and multiplied 
 weight; the sums rank authors. The top `limit` are fetched in one `/authors?filter=openalex:A1|A2|...`
 call. The search text is the subarea name only (a heuristic, see §10). Tested live: an ML query
 returned Bengio, Van Gool, Schuller, Watanabe and similar.
+
+### 7.10 Model per task (`config.model_for`, `llm._parse`)
+
+Every Claude call names a task; `settings.model_for(task)` picks the model: `MODEL_<TASK>` if set,
+otherwise the tier default.
+
+| Task | Function | Default model | Why |
+|---|---|---|---|
+| decompose | `decompose_field` | Opus 5.5 | Once per discipline; quality drives every score. |
+| judge | `judge_match` | Opus 5.5 | The match % and justification. |
+| baseline | `relevance_justification` | Sonnet 5.5 | Rewrites a justification; less reasoning needed. |
+| classify | `classify_in_field` | Haiku 5.5 | Yes/no per paper title, high volume (hundreds of papers per expert). |
+| greek_summary | `greek_field_summary` | Opus 5.5 | Formal Greek text, once per discipline. |
+| greek_expert | `greek_expert_justification` | Opus 5.5 | Formal Greek text for the committee. |
+| spelling | `latin_spellings` | Haiku 5.5 | Greek-to-Latin name spellings for import matching. |
+
+Haiku models do not support server-side fallback, so `fallbacks` is sent only for non-Haiku models.
+Matching import rows to OpenAlex candidates (`importer.score_candidate`) uses no LLM at all.
+`/api/status` reports the model per task.
 
 ## 8. Data model (SQLite)
 

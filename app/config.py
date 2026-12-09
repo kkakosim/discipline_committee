@@ -14,15 +14,34 @@ def _float(name: str, default: float) -> float:
         return default
 
 
+# Light, high-volume tasks run on the fast, cheap model; short writing on the mid model;
+# everything else on CLAUDE_MODEL.
+FAST_TASKS = {"spelling", "classify"}
+MID_TASKS = {"baseline"}
+TASKS = ["decompose", "judge", "baseline", "classify", "greek_summary", "greek_expert", "spelling"]
+
+
 @dataclass(frozen=True)
 class Settings:
+    # Default model for tasks where quality matters; CLAUDE_MODEL_FAST for light tasks.
     claude_model: str = os.getenv("CLAUDE_MODEL", "claude-opus-5-5")
+    claude_model_mid: str = os.getenv("CLAUDE_MODEL_MID", "claude-sonnet-5-5")
+    claude_model_fast: str = os.getenv("CLAUDE_MODEL_FAST", "claude-haiku-5-5")
     openalex_api_key: str = os.getenv("OPENALEX_API_KEY", "")
     db_path: str = os.getenv("DB_PATH", "data/cache.sqlite3")
     cache_max_age_days: float = _float("CACHE_MAX_AGE_DAYS", 30)
     max_works_per_author: int = int(_float("MAX_WORKS_PER_AUTHOR", 1000))
     embedding_model: str = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
     ai_weight: float = min(1.0, max(0.0, _float("AI_WEIGHT", 0.6)))
+
+    def model_for(self, task: str) -> str:
+        """Model for one task. MODEL_<TASK> in the environment overrides the default tier."""
+        override = os.getenv(f"MODEL_{task.upper()}", "").strip()
+        if override:
+            return override
+        if task in FAST_TASKS:
+            return self.claude_model_fast
+        return self.claude_model_mid if task in MID_TASKS else self.claude_model
 
     @property
     def llm_available(self) -> bool:

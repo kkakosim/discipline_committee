@@ -56,7 +56,7 @@ def add_to_pool(author_id: str) -> dict:
 
 def discipline_key(d: dict) -> str:
     # Results are reused only while the text, model and score blend are unchanged.
-    raw = f"{d['title']}\n{d['description']}\n{settings.claude_model}\n{settings.ai_weight}"
+    raw = f"{d['title']}\n{d['description']}\n{settings.model_for('judge')}\n{settings.ai_weight}"
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
@@ -150,7 +150,7 @@ def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition
         "overall_percent": round(overall, 1),
         "overall_justification": judgment.overall_justification,
         "subareas": rows,
-        "method": {"model": settings.claude_model, "similarity_backend": backend,
+        "method": {"model": settings.model_for("judge"), "similarity_backend": backend,
                    "ai_weight": w_ai, "papers_considered": len(works)},
     }
 
