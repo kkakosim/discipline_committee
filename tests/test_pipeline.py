@@ -700,3 +700,18 @@ def test_subarea_peaks(env):
     sc2 = c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["scores"]
     assert sc2["subareas"] == sc2["subareas_mean"] and calls_by_kind["judge"] == judges   # no new AI call
     assert c.put(f"/api/disciplines/{d['id']}/subarea_aggregation").json()["peak_share"] == 0.7
+
+
+def test_article_share_core_and_broad(env):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    c.post("/api/pool", json={"author_id": "A1"})
+    run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+    row = run["ranking"][0]
+    # Fake classifier: W1 core, W2 adjacent -> core 50%, core + adjacent 100%; the criterion uses core,
+    # the legal test keeps the broad basis.
+    assert row["scores"]["articles_core"] == 50 and row["scores"]["articles_broad"] == 100
+    assert row["scores"]["articles"] == 50 and row["scores"]["articles_basis"] == "core"
+    assert row["legal"]["in_field_publications"] == 2

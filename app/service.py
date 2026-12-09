@@ -212,7 +212,7 @@ def select_for_review(d: dict, results: dict[str, dict]) -> dict[str, list[str]]
     weights = discipline_weights(d)
     formal = {aid: formal_match(d, db.get_apella_field(aid), compute=False) for aid in results}
     agg = discipline_subagg(d)
-    combined = {aid: combined_scores(formal[aid], subarea_criterion(r, agg), (r.get("legal_inputs") or {}).get("in_field_percent"),
+    combined = {aid: combined_scores(formal[aid], subarea_criterion(r, agg), article_shares(r)["criterion"],
                                      weights)["combined"] or 0 for aid, r in results.items()}
     top = set(sorted(combined, key=lambda a: -combined[a])[: max(0, settings.review_top_n)])
     picked: dict[str, list[str]] = {}
@@ -403,6 +403,18 @@ def subarea_criterion(result: dict, agg: dict | None = None) -> float | None:
     top = vals[: min(agg["peak_k"], max(1, len(vals) - 1))]
     blend = agg["peak_share"] * sum(top) / len(top) + (1 - agg["peak_share"]) * result["overall_percent"]
     return round(max(blend, result["overall_percent"]), 1)
+
+
+def article_shares(result: dict) -> dict:
+    """Share of the researcher's papers that are core, core + adjacent, and the one the criterion uses."""
+    li = result.get("legal_inputs") or {}
+    n = (result.get("method") or {}).get("papers_considered") or 0
+    core = li.get("core_publications")
+    core_pct = round(100 * core / n) if n and core is not None else None
+    broad_pct = round(100 * (core + (li.get("adjacent_publications") or 0)) / n) if n and core is not None else li.get("in_field_percent")
+    use = core_pct if settings.article_share_basis == "core" else broad_pct
+    return {"core": core_pct, "broad": broad_pct, "criterion": use if use is not None else li.get("in_field_percent"),
+            "basis": settings.article_share_basis}
 
 
 def combined_scores(formal: dict | None, subareas: float | None, articles: float | None, weights: dict | None = None) -> dict:
@@ -749,8 +761,11 @@ def run_report(run_id: int) -> dict:
         if r["status"] == "done" and disc:
             res = r["result"]
             fm = r["legal"]["formal"] if r["legal"] else formal_match(disc, db.get_apella_field(r["author_id"]), compute=False)
-            r["scores"] = combined_scores(fm, subarea_criterion(res, agg), (res.get("legal_inputs") or {}).get("in_field_percent"), weights)
+            shares = article_shares(res)
+            r["scores"] = combined_scores(fm, subarea_criterion(res, agg), shares["criterion"], weights)
             r["scores"]["subareas_mean"] = res["overall_percent"]
+            r["scores"]["articles_core"], r["scores"]["articles_broad"] = shares["core"], shares["broad"]
+            r["scores"]["articles_basis"] = shares["basis"]
     ranking.sort(key=lambda r: (r.get("scores") is None, -((r.get("scores") or {}).get("combined") or 0)))
     pending = [{"author_id": a, "name": names[a]} for a in run["author_ids"] if a not in done]
 
@@ -906,13 +921,14 @@ def export_run_xlsx(run_id: int) -> tuple[bytes, str]:
     ws.title = "Ranking"
     ws.append([f"{d['title']}: ranking of {dt.datetime.fromtimestamp(rep['created_at']).strftime('%Y-%m-%d %H:%M')}"])
     ws.append([f"Combined = {round(100 * w['formal'])}% formal title + {round(100 * w['subareas'])}% subarea analysis + "
-               f"{round(100 * w['articles'])}% article share (missing criteria left out). Subarea analysis = "
+               f"{round(100 * w['articles'])}% article share ({'core papers only' if settings.article_share_basis == 'core' else 'core + adjacent papers'}; missing criteria left out). Subarea analysis = "
                f"{round(100 * agg['peak_share'])}% mean of the best {agg['peak_k']} subareas + "
                f"{100 - round(100 * agg['peak_share'])}% weighted mean of all"])
     ws.append([])
     head = ["#", "Researcher", "Institution", "ORCID", "OpenAlex ID", "APELLA subject", "Internal/External", "Expert",
             "Combined", "Formal title", "Subarea analysis", "Article share", "Formal title reason",
-            "Legal path", "Legal path (Greek)", "Papers in discipline", "Papers fetched", "Scored"]
+            "Legal path", "Legal path (Greek)", "Papers in discipline", "Papers fetched", "Scored",
+            "Core papers %", "Core + adjacent papers %"]
     ws.append(head)
     for c in ws[4]:
         c.font = Font(bold=True)
@@ -925,8 +941,9 @@ def export_run_xlsx(run_id: int) -> tuple[bytes, str]:
                    db.get_apella_field(r["author_id"]) or "", {"internal": "Internal", "external": "External"}.get(r.get("elector_type"), ""),
                    "Yes" if r["author_id"] in experts else "", sc.get("combined"), sc.get("formal"), sc.get("subareas"),
                    sc.get("articles"), sc.get("formal_reason") or "", lg.get("label", ""), lg.get("label_el", ""),
-                   lg.get("in_field_publications"), day((res.get("cache") or {}).get("fetched_at")), day(res.get("scored_at"))])
-    for col, width in zip("ABCDEFGHIJKLMNOPQR", (4, 28, 30, 20, 13, 34, 12, 8, 10, 10, 10, 10, 50, 40, 40, 10, 12, 12)):
+                   lg.get("in_field_publications"), day((res.get("cache") or {}).get("fetched_at")), day(res.get("scored_at")),
+                   sc.get("articles_core"), sc.get("articles_broad")])
+    for col, width in zip("ABCDEFGHIJKLMNOPQRST", (4, 28, 30, 20, 13, 34, 12, 8, 10, 10, 10, 10, 50, 40, 40, 10, 12, 12, 10, 12)):
         ws.column_dimensions[col].width = width
     ws.freeze_panes = "C5"
     buf = io.BytesIO()

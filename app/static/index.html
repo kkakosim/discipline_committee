@@ -114,9 +114,9 @@ function fold(t) {
 function surnameKey(name) { const p = String(name || "").trim().split(/\s+/); return fold(p[p.length - 1] + " " + p.slice(0, -1).join(" ")); }
 function itemAttrs(name, texts, order, expert = false, etype = "", scores = null) {
   const sc = k => scores && scores[k] != null ? scores[k] : -1;
-  return `data-item data-expert="${expert ? 1 : 0}" data-etype-v="${etype || "none"}" data-order="${order}" data-s-combined="${sc("combined")}" data-s-formal="${sc("formal")}" data-s-subareas="${sc("subareas")}" data-s-articles="${sc("articles")}" data-sort="${esc(surnameKey(name))}" data-search="${esc(fold([name, ...texts.flat()].filter(Boolean).join(" ")))}"`;
+  return `data-item data-expert="${expert ? 1 : 0}" data-etype-v="${etype || "none"}" data-order="${order}" data-s-combined="${sc("combined")}" data-s-formal="${sc("formal")}" data-s-subareas="${sc("subareas")}" data-s-articles="${sc("articles")}" data-s-broad="${sc("articles_broad")}" data-sort="${esc(surnameKey(name))}" data-search="${esc(fold([name, ...texts.flat()].filter(Boolean).join(" ")))}"`;
 }
-const SCORE_SORTS = [["combined", "Combined score"], ["formal", "Formal title (APELLA)"], ["subareas", "Subarea analysis"], ["articles", "Article share"]];
+const SCORE_SORTS = [["combined", "Combined score"], ["formal", "Formal title (APELLA)"], ["subareas", "Subarea analysis"], ["articles", "Article share"], ["broad", "Core + adjacent share"]];
 function listControls(id, defaultLabel, expertsFilter = false, etypeFilter = expertsFilter, scoreSorts = false) {
   const st = state.lists[id] || (state.lists[id] = { q: "", sort: scoreSorts ? "combined" : "default", experts: "all", etype: "all" });
   return `<div class="row listctl" data-list="${id}"><input type="search" placeholder="Filter by name or affiliation (Greek or Latin)" value="${esc(st.q)}">
@@ -717,6 +717,7 @@ function scoreCell(sc, fallback) {
   return `<span class="pct" style="color:${color(c)}" title="Combined score">${c}%</span>
     <div class="bar" title="${esc(tip)}" style="display:flex">${keys.map(k => `<div style="width:${part[k]}%; background:${CRIT_COLOR[k]}"></div>`).join("")}</div>
     <div class="meta" style="white-space:nowrap" title="${esc(tip)}">${["formal", "subareas", "articles"].map(k => `<span style="color:${CRIT_COLOR[k]}">■</span> ${LBL[k]} ${v(sc[k])}${part[k] != null ? ` → ${Math.round(part[k])}` : ""}`).join(" · ")}</div>
+    ${sc.articles_core != null ? `<div class="meta" style="white-space:nowrap" title="Share of all papers classified as core (the subject itself) and as core + adjacent (related topics, methods, same branch). The article criterion uses ${sc.articles_basis === "core" ? "core only" : "core + adjacent"}; the legal 50% test uses your legal basis.">papers: core ${sc.articles_core}% · core + adjacent ${sc.articles_broad}%</div>` : ""}
     ${sc.formal_missing ? `<div class="meta" title="No APELLA subject entered: the combined score uses the other two criteria">no APELLA subject</div>` : ""}`;
 }
 
@@ -740,7 +741,7 @@ function rankRow(x, i, canBase, cut) {
       <td><div class="minibars">${top.map(s => `<div><div class="lbl"><span>${esc(s.name)}</span><span>${s.combined_score}</span></div><div class="bar" style="margin:0"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div></div>`).join("")}</div></td>
     </tr>${rel}
     <tr class="detail" data-id="${esc(x.author_id)}" ${state.open.has(x.author_id) ? "" : "hidden"}><td></td><td colspan="3">
-      ${x.scores ? `<div class="legal"><b>Scores:</b> combined ${x.scores.combined}% = formal title ${x.scores.formal ?? "–"}${x.scores.formal_reason ? ` <span class="meta">(${esc(x.scores.formal_reason)})</span>` : ""} · subarea analysis ${x.scores.subareas}${subFormula(res)} · article share ${x.scores.articles ?? "–"}</div>` : ""}
+      ${x.scores ? `<div class="legal"><b>Scores:</b> combined ${x.scores.combined}% = formal title ${x.scores.formal ?? "–"}${x.scores.formal_reason ? ` <span class="meta">(${esc(x.scores.formal_reason)})</span>` : ""} · subarea analysis ${x.scores.subareas}${subFormula(res)} · article share ${x.scores.articles ?? "–"}${x.scores.articles_core != null ? ` <span class="meta">(${x.scores.articles_basis === "core" ? "core papers only" : "core + adjacent papers"}; core ${x.scores.articles_core}%, core + adjacent ${x.scores.articles_broad}%)</span>` : ""}</div>` : ""}
       <p style="margin:0 0 6px">${esc(res.overall_justification)}</p>
       ${res.review ? `<div class="meta" style="margin-bottom:6px"><b>Second check</b> (${esc((res.review.reasons || []).join("; "))}): ${esc(res.review.note)} First-pass subarea score ${res.review.first_pass.overall_percent}%, now ${res.overall_percent}%.</div>` : ""}
       ${res.review_error ? `<div class="meta" style="margin-bottom:6px">Second check failed (${esc(res.review_error)}); the first-pass scoring stands.</div>` : ""}

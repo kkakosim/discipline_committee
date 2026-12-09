@@ -47,6 +47,9 @@ class Settings:
     # so a few very strong subareas count more than a plain average. Share 0: the plain weighted mean.
     subarea_peak_k: int = int(_float("SUBAREA_PEAK_K", 2))
     subarea_peak_share: float = min(1.0, max(0.0, _float("SUBAREA_PEAK_SHARE", 0.7)))
+    # Papers counted for the "article share" ranking criterion (Kosta, 2026-12-09: core only, so that broad
+    # "adjacent" counts do not flatten it). Independent of LEGAL_SHARE_BASIS, which the legal 50% test uses.
+    article_share_basis: str = os.getenv("ARTICLE_SHARE_BASIS", "core").strip().lower()
     legal_share_basis: str = os.getenv("LEGAL_SHARE_BASIS", "broad").strip().lower()
     # Tiered scoring: the judge (MODEL_JUDGE, Sonnet by default) scores everyone; the review model (MODEL_REVIEW,
     # Opus by default) then checks and refines some scorings. REVIEW_MODE: "selected" (the top REVIEW_TOP_N of a
