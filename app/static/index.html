@@ -564,7 +564,7 @@ function renderListing() {
     ${r.status === "failed" ? `<div class="err">Run failed: ${esc(r.error)}</div>` : ""}
     ${r.status === "interrupted" ? `<div class="err">This run was interrupted by a server restart; ${r.total - r.done} researchers were not scored.</div>` : ""}
     ${ok.length || extra.length ? `<table>
-      <thead><tr><th>#</th><th>Researcher</th><th>Scores</th><th>Subareas</th></tr></thead>
+      <thead><tr><th>#</th><th>Researcher</th><th title="Combined score; the bar shows what the formal title, the subarea analysis and the article share each add">Combined (Title / Sub / Art → points)</th><th title="The subareas make up only the Sub criterion">Subareas (make up “Sub”)</th></tr></thead>
       ${ok.map((x, i) => rankRow(x, i, !running && r.status === "done", b && x.is_baseline)).join("")}${extra.map(expertOnlyRow).join("")}</table>` : (running ? "" : `<div class="empty">No results.</div>`)}
     ${errs.length ? `<div style="margin-top:10px">${errs.map(x => `<div class="err">${esc(x.name)}: ${esc(x.error)}</div>`).join("")}</div>` : ""}
     ${running && r.pending.length ? `<div class="meta" style="margin-top:8px">Waiting: ${r.pending.map(p => esc(p.name)).join(", ")}</div>` : ""}`;
@@ -669,12 +669,22 @@ function saveWeights() {
 
 function fmtDay(t) { return t ? new Date(t * 1000).toLocaleDateString() : "–"; }
 
+const CRIT_COLOR = { formal: "#2457c5", subareas: "#2e9d5b", articles: "#c58a24" };
 function scoreCell(sc, fallback) {
   const c = sc?.combined ?? fallback;
   const v = n => n == null ? "–" : Math.round(n);
-  return `<span class="pct" style="color:${color(c)}" title="Combined score">${c}%</span><div class="bar"><div style="width:${c}%; background:${color(c)}"></div></div>
-    ${sc ? `<div class="meta" style="white-space:nowrap" title="Formal title (APELLA) · subarea analysis · article share">Title ${v(sc.formal)} · Sub ${v(sc.subareas)} · Art ${v(sc.articles)}</div>
-      ${sc.formal_missing ? `<div class="meta" title="No APELLA subject entered: the combined score uses the other two criteria">no APELLA subject</div>` : ""}` : ""}`;
+  if (!sc) return `<span class="pct" style="color:${color(c)}">${c}%</span><div class="bar"><div style="width:${c}%; background:${color(c)}"></div></div>`;
+  // How much each criterion adds to the combined score with this discipline's balance (missing ones left out).
+  const w = state.weights || { formal: 1 / 3, subareas: 1 / 3, articles: 1 / 3 };
+  const keys = ["formal", "subareas", "articles"].filter(k => sc[k] != null && w[k] > 0);
+  const tot = keys.reduce((a, k) => a + w[k], 0) || 1;
+  const part = Object.fromEntries(keys.map(k => [k, sc[k] * w[k] / tot]));
+  const LBL = { formal: "Title", subareas: "Sub", articles: "Art" };
+  const tip = keys.map(k => `${TRI_LABEL[k]} ${v(sc[k])} × ${Math.round(100 * w[k] / tot)}% = ${part[k].toFixed(1)}`).join("\n");
+  return `<span class="pct" style="color:${color(c)}" title="Combined score">${c}%</span>
+    <div class="bar" title="${esc(tip)}" style="display:flex">${keys.map(k => `<div style="width:${part[k]}%; background:${CRIT_COLOR[k]}"></div>`).join("")}</div>
+    <div class="meta" style="white-space:nowrap" title="${esc(tip)}">${["formal", "subareas", "articles"].map(k => `<span style="color:${CRIT_COLOR[k]}">■</span> ${LBL[k]} ${v(sc[k])}${part[k] != null ? ` → ${Math.round(part[k])}` : ""}`).join(" · ")}</div>
+    ${sc.formal_missing ? `<div class="meta" title="No APELLA subject entered: the combined score uses the other two criteria">no APELLA subject</div>` : ""}`;
 }
 
 function rankRow(x, i, canBase, cut) {
