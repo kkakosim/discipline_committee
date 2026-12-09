@@ -80,6 +80,10 @@ To move your local data (saved disciplines, pool, results), copy `data\cache.sql
 to `/opt/discipline_committee/data/` while the app is stopped on both sides, then
 `sudo chown matcher:matcher /opt/discipline_committee/data/cache.sqlite3`.
 
+The copy brings everything stored in the database: values changed on the **Settings** page, and each
+discipline's own choices (subareas by hand, balance, identity rule, legal paper basis, grey-zone
+rulings, overrides). Only `.env` has to be set again on the server.
+
 ## 4. systemd service
 
 Create `/etc/systemd/system/discipline-matcher.service`:
