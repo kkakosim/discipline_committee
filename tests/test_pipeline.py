@@ -397,3 +397,22 @@ def test_single_search_greek_name(env, monkeypatch):
     # ID lookup goes straight through
     r = c.get("/api/authors/search", params={"q": "A10"}).json()
     assert [a["id"] for a in r["results"]] == ["A10"]
+
+
+def test_suggestion_ignores_other_first_names_and_tiny_duplicates():
+    from app import importer
+    names, inst = ["Georgios Kokkoris", "George Kokkoris"], "National Technical University of Athens"
+    ntua = [inst]
+    george = {"id": "A1", "name": "George Kokkoris", "works_count": 111, "institutions": ntua, "alternative_names": []}
+    michael = {"id": "A2", "name": "Michael Kokkoris", "works_count": 532, "institutions": ntua, "alternative_names": []}
+    dup = {"id": "A3", "name": "Georgios Kokkoris", "works_count": 1, "institutions": ntua, "alternative_names": []}
+    assert importer.score_candidate(michael, names, inst, "") < importer.score_candidate(george, names, inst, "") - 0.1
+    import app.openalex as oa
+    orig = (oa.search_authors, oa.top_works)
+    oa.search_authors = lambda q, limit=8: [george, michael, dup]
+    oa.top_works = lambda aid, n=2: []
+    try:
+        out = importer.find_candidates(names, inst, "ΕΜΠ")
+    finally:
+        oa.search_authors, oa.top_works = orig
+    assert out[0]["id"] in ("A1", "A3") and [c["id"] for c in out if c.get("suggested")] == [out[0]["id"]]

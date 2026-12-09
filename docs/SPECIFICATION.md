@@ -315,10 +315,11 @@ included, in the order they were marked.
    differ only in word order count once), plus the surname alone (25 results) when an institution
    is known, so a profile under an unexpected first name (George for Γεώργιος) is still found. Merged, scored
    `0.55 × name + 0.35 × institution + 0.10 × activity` where name compares surname and first name
-   (initials allowed) with the candidate's display and alternative names, institution compares the
+   (initials allowed; a first name less than 70% similar counts as no match) with the candidate's display and alternative names, institution compares the
    register institution (English and original) with current and past OpenAlex affiliations, and
    activity is works/30 capped at 1. Top 5 are kept with their 2 most cited works. The best is
-   **Suggested** if its score is at least 0.75, 0.1 above the next, and the register institution
+   **Suggested** if its score is at least 0.75, every other candidate is either 0.1 lower or a tiny
+   profile (under a fifth of its works, usually a duplicate), and the register institution
    matches a *current* affiliation. Each candidate carries `institution_match` (`current`, `past`,
    `none`); a past-only match is shown in the UI as a warning to check it is the same person.
    When there is no institution at all, the best candidate is Suggested only if it is clearly

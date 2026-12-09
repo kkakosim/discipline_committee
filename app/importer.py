@@ -153,7 +153,8 @@ def score_candidate(cand: dict, names: list[str], institution_en: str, instituti
             if not vs or not cs:
                 continue
             surname = max(_ratio(vs[-1], c) for c in cs)          # surname anywhere in the candidate name
-            first = max((_ratio(vs[0], c) if len(c) > 1 else (1.0 if vs[0][0] == c[0] else 0.0)) for c in cs)
+            # A clearly different first name (Michael for Georgios) scores 0, not a partial string match.
+            first = max((r if (r := _ratio(vs[0], c)) >= 0.7 else 0.0) if len(c) > 1 else (1.0 if vs[0][0] == c[0] else 0.0) for c in cs)
             name_s = max(name_s, 0.65 * surname + 0.35 * first)
     inst_s = max(institution_scores(cand, institution_en, institution_raw))
     activity = min(1.0, (cand.get("works_count") or 0) / 30)
@@ -192,8 +193,11 @@ def find_candidates(names: list[str], institution_en: str, institution_raw: str)
             c["top_works"] = []
         out.append(c)
     # Auto-suggest only when the register's institution is a current affiliation (a past-only match may be
-    # a namesake or an old record), the score is high and the runner-up is clearly behind.
-    if out and out[0]["match_score"] >= 0.75 and out[0]["institution_match"] == "current" and (len(out) == 1 or out[0]["match_score"] - out[1]["match_score"] >= 0.1):
+    # a namesake or an old record), the score is high, and every other candidate is either clearly behind
+    # (0.1 lower) or a tiny profile (under a fifth of the works, usually a duplicate of the same person).
+    def _close_rival(c, top):
+        return round(top["match_score"] - c["match_score"], 3) < 0.1 and (c.get("works_count") or 0) * 5 > (top.get("works_count") or 0)
+    if out and out[0]["match_score"] >= 0.75 and out[0]["institution_match"] == "current" and not any(_close_rival(c, out[0]) for c in out[1:]):
         out[0]["suggested"] = True
     # Without any institution to check, suggest only a clearly dominant profile: a good name match with
     # at least 20 works and five times the works of every other candidate (duplicates are usually tiny).
