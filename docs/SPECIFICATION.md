@@ -448,8 +448,8 @@ and the Word export stays public. `POST /api/login {password}` sets an HttpOnly,
 cookie (`<expiry>.<HMAC>` keyed by the password, 30 days, Secure behind HTTPS); `POST
 /api/logout` clears it; a wrong password waits 1 s. `/api/status` reports `auth_required` and
 `can_edit`. In the UI, viewers see no editing controls (CSS class `ed` hidden, `ro` inert under
-`body.readonly`); a 401 opens the sign-in box and retries once. The page footer carries
-«© Konstantinos E Kakosimos» linking to https://kkakosim.github.io; the model name is no longer
+`body.readonly`); a 401 opens the sign-in box and retries once. The header's top right carries
+«© Konstantinos E Kakosimos» linking to https://kkakosim.github.io (no footer); the model name is no longer
 shown on the page.
 
 ## 8. Data model (SQLite)

@@ -71,7 +71,7 @@
   select { font:inherit; padding:4px 6px; border-radius:6px; border:1px solid var(--line); }
   body.readonly .ed { display:none !important; }
   body.readonly .ro { pointer-events:none; opacity:.6; }
-  footer { text-align:center; font-size:12px; color:#777; padding:18px 0 22px; } footer a { color:inherit; }
+  .copy { font-size:13px; color:#555; text-decoration:none; } .copy:hover { text-decoration:underline; }
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.35); display:flex; align-items:center; justify-content:center; z-index:50; }
   .modal > div { background:#fff; border-radius:10px; padding:20px 22px; width:320px; box-shadow:0 10px 30px rgba(0,0,0,.2); }
   .modal input { width:100%; box-sizing:border-box; padding:8px; margin:10px 0; font:inherit; }
@@ -80,7 +80,7 @@
 <body>
 <header>
   <h1>Researcher-to-discipline matcher</h1>
-  <div class="row"><span class="meta" id="statusLine"></span><button class="btn sec small" id="authBtn" hidden></button></div>
+  <div class="row"><span class="meta" id="statusLine"></span><a class="copy" href="https://kkakosim.github.io" target="_blank" rel="noopener">© Konstantinos E Kakosimos</a><button class="btn sec small" id="authBtn" hidden></button></div>
 </header>
 <div class="layout">
   <nav>
@@ -92,7 +92,6 @@
   </nav>
   <main id="main"></main>
 </div>
-<footer>© Konstantinos E Kakosimos · <a href="https://kkakosim.github.io" target="_blank" rel="noopener">kkakosim.github.io</a></footer>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
