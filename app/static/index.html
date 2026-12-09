@@ -29,6 +29,7 @@
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; } .row .grow { flex:1; min-width:200px; }
   .spread { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
   .meta { color:var(--muted); font-size:13px; } .err { color:var(--low); margin-top:8px; font-size:14px; }
+  .banner.ok { background:#e9f6ee; border-color:#b9e0c6; }
   .desc { white-space:pre-wrap; margin:8px 0 0; }
   .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
   .chip { background:var(--bg); border:1px solid var(--line); border-radius:999px; padding:3px 10px; font-size:13px; }
@@ -283,7 +284,7 @@ async function showDiscipline(id, runId) {
       <div id="scrBody"></div>
     </section>
 
-    <section class="ed">
+    <section class="ed" id="rankSec">
       <h4>Rank researchers against this discipline</h4>
       <div class="choice">
         ${sl ? `<label><input type="radio" name="scope" value="all" checked> The confirmed shortlist (${sl.length} of ${state.pool.length})</label>`
@@ -375,10 +376,11 @@ async function showDiscipline(id, runId) {
   };
   $("scrBtn").onclick = async () => {
     $("scrErr").textContent = "";
+    state.scrOpen = true;
     try { state.screen = await api(`/api/disciplines/${id}/screen`, { method: "POST" }); renderScreen(); pollScreen(); }
     catch (e) { $("scrErr").textContent = e.message; }
   };
-  state.scrSel = null;
+  state.scrSel = null; state.scrOpen = false;
   renderScreen();
   if (state.screen.running) pollScreen();
   document.querySelectorAll("input[name=scope]").forEach(r => r.addEventListener("change", updateEstimate));
@@ -516,6 +518,15 @@ function renderScreen() {
   $("scrBtn").disabled = !!sc.running;
   $("scrErr").textContent = sc.error || "";
   if (!sc.rows) { $("scrBody").innerHTML = ""; return; }
+  if (sc.shortlist && !state.scrOpen) {
+    const n = sc.shortlist.author_ids.length;
+    $("scrBody").innerHTML = `<div class="banner ok"><b>Shortlist confirmed: ${n} researchers, ready to rank.</b>
+      <div class="meta">Confirmed ${fmtDate(sc.shortlist.confirmed_at)}. Screened ${fmtDate(sc.screened_at)}: pool ${sc.counts.pool}, suggested ${sc.counts.suggested}.${sc.current ? "" : ` <span class="err">The discipline text changed since this screening: screen again.</span>`}${sc.not_screened ? ` ${sc.not_screened} researchers in the pool were added after this screening.` : ""}</div>
+      <div class="row" style="margin-top:6px"><button class="btn small" id="slRank">Rank now</button><button class="btn sec small" id="slEdit">Show screening table and edit the shortlist</button></div></div>`;
+    $("slEdit").onclick = () => { state.scrOpen = true; renderScreen(); };
+    $("slRank").onclick = () => { const r = document.querySelector('input[name="scope"][value="all"]'); if (r && !r.disabled) { r.checked = true; r.dispatchEvent(new Event("change", { bubbles: true })); } $("rankSec").scrollIntoView({ behavior: "smooth" }); };
+    return;
+  }
   const sel = state.scrSel || (state.scrSel = new Set(sc.shortlist ? sc.shortlist.author_ids : sc.rows.filter(r => r.suggested).map(r => r.author_id)));
   const c = sc.counts, v = n => n == null ? "–" : Math.round(n);
   $("scrBody").innerHTML = `
@@ -523,7 +534,7 @@ function renderScreen() {
       ${sc.current ? "" : ` <span class="err">The discipline text changed since this screening: screen again.</span>`}
       <div class="meta">Screened ${fmtDate(sc.screened_at)}. ${sc.shortlist ? `Shortlist confirmed ${fmtDate(sc.shortlist.confirmed_at)} (${sc.shortlist.author_ids.length}).` : "No shortlist confirmed yet."}</div></div>
     ${sc.not_screened ? `<div class="meta warn">${sc.not_screened} researchers in the pool were added after this screening: press <b>Screen pool</b> again to include them. Those already on the shortlist stay on it when you confirm here.</div>` : ""}
-    <div class="row" style="margin:6px 0"><button class="btn small" id="slSave">Confirm shortlist (${new Set([...sel, ...((sc.shortlist ? sc.shortlist.author_ids : []).filter(a => !sc.rows.some(r => r.author_id === a)))]).size})</button><button class="btn sec small" id="slSug">Add suggested</button><button class="btn sec small" id="slNone">Untick all screened</button>${sc.shortlist ? `<button class="btn sec small" id="slClear">Drop the shortlist</button>` : ""}<span class="meta" id="slMsg"></span></div>
+    <div class="row" style="margin:6px 0"><button class="btn small" id="slSave">Confirm shortlist (${new Set([...sel, ...((sc.shortlist ? sc.shortlist.author_ids : []).filter(a => !sc.rows.some(r => r.author_id === a)))]).size})</button><button class="btn sec small" id="slSug">Add suggested</button><button class="btn sec small" id="slNone">Untick all screened</button>${sc.shortlist ? `<button class="btn sec small" id="slClear">Drop the shortlist</button><button class="btn sec small" id="slHide">Close without changes</button>` : ""}<span class="meta" id="slMsg"></span></div>
     ${listControls("scr", "By screening")}
     <div style="max-height:420px; overflow:auto"><table id="scrTable"><thead><tr><th></th><th>Researcher</th><th title="Similarity of the papers to the subareas (free)">Papers</th><th title="Formal title (APELLA) match">Title</th><th title="Rating of the profile by the cheapest model">Rating</th></tr></thead>
     ${sc.rows.map((r, i) => `<tbody ${itemAttrs(r.name, [r.institution, r.apella_field], i)}><tr>
@@ -539,7 +550,8 @@ function renderScreen() {
   const keep = (sc.shortlist ? sc.shortlist.author_ids : []).filter(a => !screened.has(a));
   $("slSug").onclick = () => { sc.rows.filter(r => r.suggested).forEach(r => sel.add(r.author_id)); renderScreen(); };
   $("slNone").onclick = () => { sc.rows.forEach(r => sel.delete(r.author_id)); renderScreen(); };
-  $("slSave").onclick = async () => { await api(`/api/disciplines/${state.disc.id}/shortlist`, { method: "PUT", json: { author_ids: [...new Set([...sel, ...keep])] } }); state.scrSel = null; showDiscipline(state.disc.id, state.run?.id); };
+  $("slSave").onclick = async () => { await api(`/api/disciplines/${state.disc.id}/shortlist`, { method: "PUT", json: { author_ids: [...new Set([...sel, ...keep])] } }); state.scrSel = null; state.scrOpen = false; showDiscipline(state.disc.id, state.run?.id); };
+  if ($("slHide")) $("slHide").onclick = () => { state.scrOpen = false; state.scrSel = null; renderScreen(); };
   if ($("slClear")) $("slClear").onclick = async () => { await api(`/api/disciplines/${state.disc.id}/shortlist`, { method: "PUT", json: { author_ids: null } }); state.scrSel = null; showDiscipline(state.disc.id, state.run?.id); };
 }
 let scrTimer = null;
