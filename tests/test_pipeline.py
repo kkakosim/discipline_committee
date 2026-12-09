@@ -816,3 +816,19 @@ def test_retry_failed_and_merge_into_one_ranking(env, monkeypatch):
     run = wait_run(c, run["id"])
     assert run["total"] == 5 and len(run["ranking"]) == 5
     assert [r["id"] for r in c.get(f"/api/disciplines/{d['id']}").json()["runs"]] == [run["id"]]
+
+
+def test_cut_off_answers_are_retried_and_split(env, monkeypatch):
+    calls, seen = env
+    papers = [{"id": f"W{i}", "title": f"Paper {i}"} for i in range(100)]
+    sizes = []
+
+    def fake_parse(task, system, user, schema, effort="medium"):
+        batch = json.loads(user.split("<papers>\n")[1].split("\n</papers>")[0])
+        sizes.append(len(batch))
+        if len(batch) > 50:
+            raise llm.CutOff("cut off")
+        return llm.InFieldClassification(papers=[llm.PaperVerdict(id=p["id"], verdict="core") for p in batch])
+    monkeypatch.setattr(llm, "_parse", fake_parse)
+    v = llm.classify_papers("Robot learning", papers)
+    assert len(v) == 100 and sizes == [100, 100, 50, 50]   # retried once, then split in two

@@ -57,6 +57,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class CutOff(LLMError):
+    """The answer ran past the length limit or did not parse."""
+
+
 @lru_cache(maxsize=1)
 def _client() -> anthropic.Anthropic:
     # Credentials come from ANTHROPIC_API_KEY (or another SDK credential source).
@@ -87,7 +91,7 @@ def _parse(task: str, system: str, user: str, schema: type[BaseModel], effort: s
     try:
         resp = _client().beta.messages.parse(output_format=schema, **params, **extra)
     except ValidationError as e:
-        raise LLMError("Claude's answer was cut off or did not match the expected format; try again") from e
+        raise CutOff(f"Claude's answer was cut off or did not match the expected format ({task}); try again") from e
     except anthropic.AuthenticationError as e:
         raise LLMError("Claude API credentials missing or invalid: set ANTHROPIC_API_KEY in .env") from e
     except TypeError as e:
@@ -104,7 +108,7 @@ def _parse(task: str, system: str, user: str, schema: type[BaseModel], effort: s
     if resp.stop_reason == "refusal":
         raise LLMError("Claude declined this request")
     if resp.stop_reason == "max_tokens" or resp.parsed_output is None:
-        raise LLMError("Claude's answer was cut off or could not be parsed")
+        raise CutOff(f"Claude's answer was cut off or could not be parsed ({task})")
     return resp.parsed_output
 
 
@@ -186,7 +190,7 @@ university discipline committee. Score each subarea from 0 to 100:
 - 0-9: no evidence
 Base scores only on the papers provided (listed once under "papers"; each subarea names its most similar ones by id,
 and you may use any listed paper as evidence). Name the subareas exactly as given. In each justification (2-3 sentences)
-refer to concrete papers, and list the ids of the papers you relied on in evidence_work_ids. The overall_justification
+refer to concrete papers, and list the ids of the papers you relied on in evidence_work_ids (at most 10, the most telling). The overall_justification
 is 3-5 sentences on the fit to the field as a whole, including notable gaps.
 Also decide same_scientific_field: whether the researcher's formal subject (apella_field, the subject of their post as
 registered in the Greek APELLA system; if it is empty, their main research area as shown by the papers) belongs to the
@@ -236,8 +240,13 @@ def judge_match(author: dict, decomposition: FieldDecomposition, per_subarea_wor
 
 
 def call(params: dict, task: str, schema: type[BaseModel]) -> BaseModel:
-    """Run prepared request parameters directly (not in a batch)."""
-    return _parse(task, params["system"], params["messages"][0]["content"], schema, params["output_config"]["effort"])
+    """Run prepared request parameters directly (not in a batch). An answer that is cut off is asked for once more
+    (a long answer is usually a one-off)."""
+    args = (task, params["system"], params["messages"][0]["content"], schema, params["output_config"]["effort"])
+    try:
+        return _parse(*args)
+    except CutOff:
+        return _parse(*args)
 
 
 def _parse_with_model(params: dict, task: str, schema: type[BaseModel]) -> BaseModel:
@@ -380,9 +389,22 @@ def merge_verdicts(papers: list[dict], answers: list[InFieldClassification]) -> 
     return out
 
 
+def _classify_chunk(field_text: str, papers: list[dict]) -> list[InFieldClassification]:
+    """Classify one chunk; when the answer is cut off (very long or unusual paper data), split the chunk in two."""
+    try:
+        return [call(classify_requests(field_text, papers)[0], "classify", InFieldClassification)]
+    except CutOff:
+        if len(papers) <= 10:
+            raise
+        half = len(papers) // 2
+        return _classify_chunk(field_text, papers[:half]) + _classify_chunk(field_text, papers[half:])
+
+
 def classify_papers(field_text: str, papers: list[dict]) -> dict[str, str]:
     """Verdict per paper id: core, adjacent or outside."""
-    return merge_verdicts(papers, [call(p, "classify", InFieldClassification) for p in classify_requests(field_text, papers)])
+    answers = [a for i in range(0, len(papers), CLASSIFY_CHUNK)
+               for a in _classify_chunk(field_text, papers[i : i + CLASSIFY_CHUNK])]
+    return merge_verdicts(papers, answers)
 
 
 def counted_ids(verdicts: dict[str, str]) -> set[str]:

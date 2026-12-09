@@ -188,7 +188,7 @@ def finish_scoring(author: dict, works: list[dict], decomp: llm.FieldDecompositi
 def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition, field_text: str | None = None) -> dict:
     prep = prepare_scoring(author, works, decomp, field_text)
     judgment = llm.call(prep["judge"], "judge", llm.MatchJudgment)
-    verdicts = llm.merge_verdicts(works, [llm.call(p, "classify", llm.InFieldClassification) for p in prep["classify"]])
+    verdicts = llm.classify_papers(field_text or decomp.field_name, works)
     return finish_scoring(author, works, decomp, prep, judgment, verdicts)
 
 
