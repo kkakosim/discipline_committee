@@ -83,6 +83,7 @@ def get_discipline(did: int) -> dict:
         raise NotFound("Discipline not found")
     d["key"] = discipline_key(d)
     d["decomposition_current"] = d.get("decomposition_key") == d["key"]
+    d["weights_effective"], d["weights_default"] = discipline_weights(d), default_weights()
     return d
 
 
@@ -124,7 +125,7 @@ def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition
         sim_scores[s.name] = embeddings.to_percent(sum(row[i] for i in top) / len(top), backend)
         per_subarea_works[s.name] = [works[i] for i in order[:TOP_K_FOR_JUDGE]]
 
-    apella, _ = db.get_legal_fields(author["id"]) if author.get("id") else (None, None)
+    apella = db.get_apella_field(author["id"]) if author.get("id") else None
     judgment = llm.judge_match(author, decomp, per_subarea_works, profile_summary(works), apella)
     # Share of all papers in the discipline (cheap model, titles only), for the legal criteria.
     verdicts = llm.classify_papers(field_text or decomp.field_name, works)
@@ -179,7 +180,80 @@ def assess_one(d: dict, decomp: llm.FieldDecomposition, author_id: str, force_re
             return prev, True
     result = score_author(author, works, decomp, f"{d['title']}\n\n{d['description']}")
     result["cache"] = cache
+    formal_match_safe(d, db.get_apella_field(author_id))
     return result, False
+
+
+# ---------- formal subject (APELLA) match ----------
+
+FORMAL_SAME_FIELD = 60
+
+
+def formal_text_key(d: dict) -> str:
+    raw = f"{d['title']}\n{d['description']}\n{settings.model_for('formal')}\n{settings.elector_rules()}"
+    return hashlib.sha1(raw.encode()).hexdigest()[:16]
+
+
+def formal_match(d: dict, apella: str | None, compute: bool = True) -> dict | None:
+    """0-100 match of the APELLA subject to the discipline: 100 for literal identity (no Claude call),
+    otherwise Claude's judgment, cached per discipline text and subject. compute=False only reads the cache."""
+    if not (apella or "").strip():
+        return None
+    if legal.literal_identity(apella, d["title"]):
+        return {"score": 100, "reason": "Literally identical to the discipline's subject.", "identity": True}
+    key, norm = formal_text_key(d), legal.norm_subject(apella)
+    hit = db.get_formal_match(d["id"], key, norm)
+    if hit or not compute:
+        return {**hit, "identity": False} if hit else None
+    m = llm.formal_subject_match(d["title"], d["description"], apella)
+    score = max(0, min(99, m.score))
+    db.save_formal_match(d["id"], key, norm, score, m.reason)
+    return {"score": score, "reason": m.reason, "identity": False}
+
+
+def formal_match_safe(d: dict, apella: str | None) -> dict | None:
+    try:
+        return formal_match(d, apella)
+    except llm.LLMError:
+        return None
+
+
+def refresh_formal_matches(author_id: str) -> None:
+    """After an APELLA edit: score the new subject against every discipline (background)."""
+    apella = db.get_apella_field(author_id)
+    if apella:
+        for d in db.list_disciplines():
+            _executor.submit(formal_match_safe, {**d}, apella)
+
+
+def default_weights() -> dict:
+    w = {"formal": settings.weight_formal, "subareas": settings.weight_subareas, "articles": settings.weight_articles}
+    return normalize_weights(w)
+
+
+def normalize_weights(w: dict) -> dict:
+    vals = {k: max(0.0, float(w.get(k) or 0)) for k in ("formal", "subareas", "articles")}
+    total = sum(vals.values())
+    if total <= 0:
+        return {"formal": 1 / 3, "subareas": 1 / 3, "articles": 1 / 3}
+    return {k: round(v / total, 4) for k, v in vals.items()}
+
+
+def discipline_weights(d: dict) -> dict:
+    """The discipline's stored balance (the triangle control), or the .env defaults."""
+    return normalize_weights(d["weights"]) if d.get("weights") else default_weights()
+
+
+def combined_scores(formal: dict | None, subareas: float | None, articles: float | None, weights: dict | None = None) -> dict:
+    """The three criteria and their weighted mean. A missing criterion is left out of the mean."""
+    w = weights or default_weights()
+    parts = [(formal["score"] if formal else None, w["formal"]), (subareas, w["subareas"]), (articles, w["articles"])]
+    used = [(v, w) for v, w in parts if v is not None and w > 0]
+    total = sum(w for _, w in used)
+    return {"formal": formal["score"] if formal else None, "formal_reason": formal["reason"] if formal else None,
+            "subareas": subareas, "articles": articles,
+            "combined": round(sum(v * w for v, w in used) / total, 1) if total else None,
+            "formal_missing": formal is None}
 
 
 # ---------- ranking runs ----------
@@ -230,9 +304,17 @@ def run_report(run_id: int) -> dict:
     done = {r["author_id"] for r in run["results"]}
     ranking = sorted(run["results"], key=lambda r: (r["overall_percent"] is None, -(r["overall_percent"] or 0)))
     disc = db.get_discipline(run["discipline_id"])
+    kinds = db.elector_types(run["discipline_id"]) if disc else {}
+    weights = discipline_weights(disc) if disc else None
     for r in ranking:
         r["name"] = names.get(r["author_id"], r["author_id"])
-        r["legal"] = legal_for(r, disc["title"] if disc else "")
+        r["elector_type"] = kinds.get(r["author_id"])
+        r["legal"] = legal_for(r, disc, kinds) if disc else None
+        if r["status"] == "done" and disc:
+            res = r["result"]
+            fm = r["legal"]["formal"] if r["legal"] else formal_match(disc, db.get_apella_field(r["author_id"]), compute=False)
+            r["scores"] = combined_scores(fm, res["overall_percent"], (res.get("legal_inputs") or {}).get("in_field_percent"), weights)
+    ranking.sort(key=lambda r: (r.get("scores") is None, -((r.get("scores") or {}).get("combined") or 0)))
     pending = [{"author_id": a, "name": names[a]} for a in run["author_ids"] if a not in done]
 
     baseline = None
@@ -255,18 +337,23 @@ def run_report(run_id: int) -> dict:
             "baseline": baseline}
 
 
-def legal_for(result: dict, discipline_title: str) -> dict | None:
-    """Legal path for a scored researcher, using their current APELLA subject and elector type."""
+def legal_for(result: dict, d: dict, kinds: dict[str, str] | None = None) -> dict | None:
+    """Legal path for a scored researcher, using their current APELLA subject, their elector type in this
+    discipline and the cached formal-subject match (which decides "same scientific field" when there is one)."""
     li = (result.get("result") or {}).get("legal_inputs")
     if result.get("status", "done") != "done" or not li:
         return None
-    apella, kind = db.get_legal_fields(result["author_id"])
-    out = legal.determine(kind, apella, discipline_title, li["in_field_publications"], li["in_field_percent"],
-                          li["same_scientific_field"])
+    aid = result["author_id"]
+    apella = db.get_apella_field(aid)
+    kind = (kinds if kinds is not None else {aid: db.get_elector_type(d["id"], aid)}).get(aid)
+    fm = formal_match(d, apella, compute=False)
+    same_field = fm["score"] >= FORMAL_SAME_FIELD if fm else li["same_scientific_field"]
+    out = legal.determine(kind, apella, d["title"], li["in_field_publications"], li["in_field_percent"], same_field)
+    out["formal"] = fm
     out["core_publications"], out["adjacent_publications"] = li.get("core_publications"), li.get("adjacent_publications")
-    out["same_field_reason"] = li.get("same_field_reason")
+    out["same_field_reason"] = fm["reason"] if fm else li.get("same_field_reason")
     # The same-field judgment was made with the APELLA subject at scoring time.
-    out["stale"] = (apella or None) != li.get("apella_used")
+    out["stale"] = bool(apella) and fm is None  # formal match not computed yet (new subject or edited discipline)
     return out
 
 

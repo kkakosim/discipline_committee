@@ -71,6 +71,8 @@
   select { font:inherit; padding:4px 6px; border-radius:6px; border:1px solid var(--line); }
   body.readonly .ed { display:none !important; }
   body.readonly .ro { pointer-events:none; opacity:.6; }
+  .balance { display:flex; gap:16px; align-items:center; margin:8px 0 6px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; }
+  .balance svg { flex:none; touch-action:none; cursor:crosshair; user-select:none; }
   .copy { font-size:13px; color:#555; text-decoration:none; } .copy:hover { text-decoration:underline; }
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.35); display:flex; align-items:center; justify-content:center; z-index:50; }
   .modal > div { background:#fff; border-radius:10px; padding:20px 22px; width:320px; box-shadow:0 10px 30px rgba(0,0,0,.2); }
@@ -110,13 +112,15 @@ function fold(t) {
     .replace(GR_RE, m => GR[m]).replace(/ph/g, "f").replace(/y/g, "i").replace(/mp/g, "b").replace(/[^a-z0-9]+/g, " ").trim();
 }
 function surnameKey(name) { const p = String(name || "").trim().split(/\s+/); return fold(p[p.length - 1] + " " + p.slice(0, -1).join(" ")); }
-function itemAttrs(name, texts, order, expert = false, etype = "") {
-  return `data-item data-expert="${expert ? 1 : 0}" data-etype-v="${etype || "none"}" data-order="${order}" data-sort="${esc(surnameKey(name))}" data-search="${esc(fold([name, ...texts.flat()].filter(Boolean).join(" ")))}"`;
+function itemAttrs(name, texts, order, expert = false, etype = "", scores = null) {
+  const sc = k => scores && scores[k] != null ? scores[k] : -1;
+  return `data-item data-expert="${expert ? 1 : 0}" data-etype-v="${etype || "none"}" data-order="${order}" data-s-combined="${sc("combined")}" data-s-formal="${sc("formal")}" data-s-subareas="${sc("subareas")}" data-s-articles="${sc("articles")}" data-sort="${esc(surnameKey(name))}" data-search="${esc(fold([name, ...texts.flat()].filter(Boolean).join(" ")))}"`;
 }
-function listControls(id, defaultLabel, expertsFilter = false, etypeFilter = expertsFilter) {
-  const st = state.lists[id] || (state.lists[id] = { q: "", sort: "default", experts: "all", etype: "all" });
+const SCORE_SORTS = [["combined", "Combined score"], ["formal", "Formal title (APELLA)"], ["subareas", "Subarea analysis"], ["articles", "Article share"]];
+function listControls(id, defaultLabel, expertsFilter = false, etypeFilter = expertsFilter, scoreSorts = false) {
+  const st = state.lists[id] || (state.lists[id] = { q: "", sort: scoreSorts ? "combined" : "default", experts: "all", etype: "all" });
   return `<div class="row listctl" data-list="${id}"><input type="search" placeholder="Filter by name or affiliation (Greek or Latin)" value="${esc(st.q)}">
-    <select><option value="default">${esc(defaultLabel)}</option><option value="name">Surname A–Z</option><option value="name-desc">Surname Z–A</option></select>
+    <select>${scoreSorts ? SCORE_SORTS.map(([v, l]) => `<option value="${v}">Sort: ${l}</option>`).join("") : `<option value="default">${esc(defaultLabel)}</option>`}<option value="name">Surname A–Z</option><option value="name-desc">Surname Z–A</option></select>
     ${expertsFilter ? `<select data-xf><option value="all">Experts and relevant</option><option value="expert">Subject matter experts</option><option value="relevant">Relevant only (not experts)</option></select>` : ""}
     ${etypeFilter ? `<select data-tf><option value="all">Internal and external</option><option value="internal">Internal</option><option value="external">External</option><option value="none">Type not set</option></select>` : ""}
     <span class="meta" data-count></span></div>`;
@@ -140,10 +144,12 @@ function applyList(id, root) {
   items.forEach(el => { const ok = words.every(w => el.dataset.search.includes(w)) 
       && (st.experts === "all" || !st.experts || (st.experts === "expert") === (el.dataset.expert === "1"))
       && (!st.etype || st.etype === "all" || el.dataset.etypeV === st.etype); el.hidden = !ok; el.style.display = ok ? "" : "none"; shown += ok; });
-  const key = st.sort === "default" ? (el => +el.dataset.order) : (el => el.dataset.sort);
-  const sorted = [...items].sort((a, b) => { const x = key(a), y = key(b); const c = typeof x === "number" ? x - y : x.localeCompare(y); return st.sort === "name-desc" ? -c : c; });
+  const byScore = SCORE_SORTS.some(([v]) => v === st.sort);
+  const key = st.sort === "default" ? (el => +el.dataset.order) : byScore ? (el => -(+el.dataset["s" + st.sort[0].toUpperCase() + st.sort.slice(1)])) : (el => el.dataset.sort);
+  const sorted = [...items].sort((a, b) => { const x = key(a), y = key(b); const c = typeof x === "number" ? (x - y || +a.dataset.order - +b.dataset.order) : x.localeCompare(y); return st.sort === "name-desc" ? -c : c; });
   sorted.forEach(el => el.parentNode.appendChild(el));
-  root.classList.toggle("sorted", st.sort !== "default");
+  // The baseline cut line belongs to the subarea order.
+  root.classList.toggle("sorted", st.sort !== "default" && st.sort !== "subareas");
   if (box) box.querySelector("[data-count]").textContent = shown < items.length ? `${shown} of ${items.length}` : "";
 }
 
@@ -172,7 +178,7 @@ function electorSelect(id, value) {
 function bindElectorSelects(root, after) {
   root.querySelectorAll("select[data-etype]").forEach(sel => sel.onchange = async (ev) => {
     ev.stopPropagation();
-    try { await api(`/api/authors/${sel.dataset.etype}/elector_type`, { method: "PUT", json: { elector_type: sel.value || null } }); const p = state.pool.find(a => a.id === sel.dataset.etype); if (p) p.elector_type = sel.value || null;
+    try { await api(`/api/disciplines/${state.disc.id}/authors/${sel.dataset.etype}/elector_type`, { method: "PUT", json: { elector_type: sel.value || null } });
       const it = sel.closest("[data-item]"); if (it) it.dataset.etypeV = sel.value || "none";
       after && after(); }
     catch (e) { alertInline(sel.parentNode, e.message); }
@@ -234,6 +240,7 @@ async function showDiscipline(id, runId) {
   stopPolling(); state.view = "disc"; state.open = new Set();
   const [d] = await Promise.all([api(`/api/disciplines/${id}`), loadPool()]);
   state.disc = d; loadDisciplines();
+  state.weights = { ...d.weights_effective }; state.weightsDefault = d.weights_default;
   const subareas = d.decomposition_current && d.decomposition ? d.decomposition.subareas : null;
   $("main").innerHTML = `
     <section>
@@ -272,7 +279,14 @@ async function showDiscipline(id, runId) {
         <div class="row"><button class="btn sec small" id="docxBtn" style="white-space:nowrap" hidden>Download experts (Word)</button>
         <select id="runPick" ${d.runs.length ? "" : "hidden"}>${d.runs.map(r => `<option value="${r.id}">${fmtDate(r.created_at)} · ${r.total} researchers · ${esc(r.status)}${r.discipline_key && r.discipline_key !== d.key ? " · older text" : ""}</option>`).join("")}</select></div>
       </div>
-      ${listControls("rank", "By score", true)}
+      <div class="balance">
+        <svg id="tri" viewBox="0 0 200 180" width="200" height="180" aria-label="Balance of the combined score"></svg>
+        <div><b>Combined score balance</b>
+          <div class="meta">Drag the point toward a corner to give that criterion more weight; the three weights always add up to 100%. The formal title (APELLA subject) is the primary legal criterion.</div>
+          <div id="wNums" style="margin:6px 0"></div>
+          <div class="row"><button class="btn sec small" id="wReset">Reset to default</button><span class="meta" id="wSaved"></span></div></div>
+      </div>
+      ${listControls("rank", "By score", true, true, true)}
       <div id="runBody"></div>
     </section>
 
@@ -301,6 +315,7 @@ async function showDiscipline(id, runId) {
   $("discBtn").onclick = discover;
   $("docxBtn").onclick = () => { window.location.href = `/api/disciplines/${d.id}/experts/export.docx`; };
   state.run = null; state.experts = {};
+  drawTriangle();
   const first = runId || d.runs[0]?.id;
   if (first) await loadRun(first);
   loadExperts();
@@ -353,9 +368,9 @@ function expertToggle(aid) {
 // Marked experts that are not in the ranking shown (e.g. marked under another run).
 function expertOnlyRow(e, n) {
   const a = e.author || {}, p = state.pool.find(q => q.id === e.author_id) || {};
-  return `<tbody ${itemAttrs(a.name || e.author_id, [e.heading_name, e.heading_institution, a.alternative_names || [], a.institutions || [], e.apella_field], 100000 + n, true, p.elector_type || e.elector_type)}>
+  return `<tbody ${itemAttrs(a.name || e.author_id, [e.heading_name, e.heading_institution, a.alternative_names || [], a.institutions || [], e.apella_field], 100000 + n, true, e.elector_type)}>
     <tr class="click" data-id="${esc(e.author_id)}"><td>–</td>
-      <td><b>${esc(a.name || e.author_id)}</b>${expertChip(e)}${legalBadge(e.legal)}<div class="rowctl">${expertToggle(e.author_id)}${electorSelect(e.author_id, p.elector_type || e.elector_type)}</div><div class="meta">${esc((a.institutions || [])[0] || "")} · not scored in this ranking</div></td><td></td><td></td></tr>
+      <td><b>${esc(a.name || e.author_id)}</b>${expertChip(e)}${legalBadge(e.legal)}<div class="rowctl">${expertToggle(e.author_id)}${electorSelect(e.author_id, e.elector_type)}</div><div class="meta">${esc((a.institutions || [])[0] || "")} · not scored in this ranking</div></td><td></td><td></td></tr>
     <tr class="detail" data-id="${esc(e.author_id)}" ${state.open.has(e.author_id) ? "" : "hidden"}><td></td><td colspan="3">${expertPanel(e)}</td></tr></tbody>`;
 }
 
@@ -400,6 +415,7 @@ async function loadRun(runId, wasRunning = false) {
   const opt = $("runPick").selectedOptions[0];
   if (opt) opt.textContent = opt.textContent.replace(/· (queued|running|analyzing discipline)/, "· " + r.status);
   state.run = r; state.running = running;
+  if (state.weights) for (const x of r.ranking) if (x.scores) x.scores.combined = combine(x.scores, state.weights);
   renderListing();
   if (running) state.pollTimer = setTimeout(() => loadRun(runId, r.status !== "done"), 2500);
 }
@@ -429,7 +445,7 @@ function renderListing() {
     ${r.status === "failed" ? `<div class="err">Run failed: ${esc(r.error)}</div>` : ""}
     ${r.status === "interrupted" ? `<div class="err">This run was interrupted by a server restart; ${r.total - r.done} researchers were not scored.</div>` : ""}
     ${ok.length || extra.length ? `<table>
-      <thead><tr><th>#</th><th>Researcher</th><th>Match</th><th>Subareas</th></tr></thead>
+      <thead><tr><th>#</th><th>Researcher</th><th>Scores</th><th>Subareas</th></tr></thead>
       ${ok.map((x, i) => rankRow(x, i, !running && r.status === "done", b && x.is_baseline)).join("")}${extra.map(expertOnlyRow).join("")}</table>` : (running ? "" : `<div class="empty">No results.</div>`)}
     ${errs.length ? `<div style="margin-top:10px">${errs.map(x => `<div class="err">${esc(x.name)}: ${esc(x.error)}</div>`).join("")}</div>` : ""}
     ${running && r.pending.length ? `<div class="meta" style="margin-top:8px">Waiting: ${r.pending.map(p => esc(p.name)).join(", ")}</div>` : ""}`;
@@ -459,19 +475,87 @@ function renderListing() {
   bindElectorSelects($("runBody"), () => { loadExperts(); if (runId) loadRun(runId); });
 }
 
+// ---------- combined score balance: a point in a triangle (barycentric weights, sum 1) ----------
+const TRI = { formal: [100, 16], subareas: [16, 160], articles: [184, 160] };
+const TRI_LABEL = { formal: "Formal title", subareas: "Subareas", articles: "Articles" };
+function combine(sc, w) {
+  const parts = [[sc.formal, w.formal], [sc.subareas, w.subareas], [sc.articles, w.articles]].filter(([v, k]) => v != null && k > 0);
+  const t = parts.reduce((a, [, k]) => a + k, 0);
+  return t ? Math.round(10 * parts.reduce((a, [v, k]) => a + v * k, 0) / t) / 10 : null;
+}
+function weightsFromPoint(x, y) {
+  const [A, B, C] = [TRI.formal, TRI.subareas, TRI.articles];
+  const det = (B[1] - C[1]) * (A[0] - C[0]) + (C[0] - B[0]) * (A[1] - C[1]);
+  let a = ((B[1] - C[1]) * (x - C[0]) + (C[0] - B[0]) * (y - C[1])) / det;
+  let b = ((C[1] - A[1]) * (x - C[0]) + (A[0] - C[0]) * (y - C[1])) / det;
+  let c = 1 - a - b;
+  [a, b, c] = [a, b, c].map(v => Math.max(0, v));
+  const t = a + b + c;
+  const r = v => Math.round(100 * v / t) / 100;   // whole percents
+  const w = { formal: r(a), subareas: r(b) };
+  w.articles = Math.round(100 * (1 - w.formal - w.subareas)) / 100;
+  return w;
+}
+function drawTriangle() {
+  const svg = $("tri"); if (!svg) return;
+  const w = state.weights, P = k => TRI[k];
+  const x = w.formal * P("formal")[0] + w.subareas * P("subareas")[0] + w.articles * P("articles")[0];
+  const y = w.formal * P("formal")[1] + w.subareas * P("subareas")[1] + w.articles * P("articles")[1];
+  const pts = ["formal", "subareas", "articles"].map(k => P(k).join(",")).join(" ");
+  svg.innerHTML = `<defs><linearGradient id="tg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e6effc"/><stop offset="1" stop-color="#f6f8fb"/></linearGradient></defs>
+    <polygon points="${pts}" fill="url(#tg)" stroke="#9aa6b2" stroke-width="1.2"/>
+    <text x="${P("formal")[0]}" y="10" text-anchor="middle" font-size="10" fill="#333">${TRI_LABEL.formal}</text>
+    <text x="${P("subareas")[0]}" y="175" text-anchor="start" font-size="10" fill="#333">${TRI_LABEL.subareas}</text>
+    <text x="${P("articles")[0]}" y="175" text-anchor="end" font-size="10" fill="#333">${TRI_LABEL.articles}</text>
+    <circle cx="${x}" cy="${y}" r="7" fill="#2457c5" stroke="#fff" stroke-width="2"/>`;
+  $("wNums").innerHTML = ["formal", "subareas", "articles"].map(k => `${TRI_LABEL[k]} <b>${Math.round(100 * w[k])}%</b>`).join(" · ");
+  const isDef = state.weightsDefault && ["formal", "subareas", "articles"].every(k => Math.abs(w[k] - state.weightsDefault[k]) < 0.005);
+  $("wReset").disabled = isDef;
+  const pt = ev => { const r = svg.getBoundingClientRect(); return [(ev.clientX - r.left) * 200 / r.width, (ev.clientY - r.top) * 180 / r.height]; };
+  svg.onpointerdown = ev => { svg.setPointerCapture(ev.pointerId); setWeights(weightsFromPoint(...pt(ev))); svg.onpointermove = e2 => setWeights(weightsFromPoint(...pt(e2))); };
+  svg.onpointerup = ev => { svg.onpointermove = null; saveWeights(); };
+  $("wReset").onclick = async () => {
+    setWeights({ ...state.weightsDefault });
+    if (state.canEdit) { try { await api(`/api/disciplines/${state.disc.id}/weights`, { method: "PUT" }); $("wSaved").textContent = "Default restored"; } catch (e) { $("wSaved").textContent = e.message; } }
+  };
+}
+function setWeights(w) {
+  state.weights = w;
+  for (const x of state.run?.ranking || []) if (x.scores) x.scores.combined = combine(x.scores, w);
+  drawTriangle(); renderListing();
+}
+let wTimer = null;
+function saveWeights() {
+  if (!state.canEdit) { $("wSaved").textContent = "Not saved: sign in to store it for this discipline"; return; }
+  clearTimeout(wTimer);
+  wTimer = setTimeout(async () => {
+    try { await api(`/api/disciplines/${state.disc.id}/weights`, { method: "PUT", json: state.weights }); $("wSaved").textContent = "Saved for this discipline"; }
+    catch (e) { $("wSaved").textContent = e.message; }
+  }, 300);
+}
+
+function scoreCell(sc, fallback) {
+  const c = sc?.combined ?? fallback;
+  const v = n => n == null ? "–" : Math.round(n);
+  return `<span class="pct" style="color:${color(c)}" title="Combined score">${c}%</span><div class="bar"><div style="width:${c}%; background:${color(c)}"></div></div>
+    ${sc ? `<div class="meta" style="white-space:nowrap" title="Formal title (APELLA) · subarea analysis · article share">Title ${v(sc.formal)} · Sub ${v(sc.subareas)} · Art ${v(sc.articles)}</div>
+      ${sc.formal_missing ? `<div class="meta" title="No APELLA subject entered: the combined score uses the other two criteria">no APELLA subject</div>` : ""}` : ""}`;
+}
+
 function rankRow(x, i, canBase, cut) {
   const res = x.result, a = res.author, p = state.pool.find(q => q.id === x.author_id) || {}, ex = (state.experts || {})[x.author_id];
   const badge = x.is_baseline ? `<span class="badge base">Baseline</span>` : x.above_baseline ? `<span class="badge above">≥ baseline</span>` : "";
   const rel = x.above_baseline ? `<tr class="rel"><td></td><td colspan="3"><div class="rel-box">${x.baseline_justification ? `<b>Why relevant:</b> ${esc(x.baseline_justification)}`
       : x.baseline_error ? `<span class="err">${esc(x.baseline_error)}</span>` : `<span class="meta">Writing justification…</span>`}</div></td></tr>` : "";
   const top = [...res.subareas].sort((p, q) => q.weight - p.weight);
-  return `<tbody ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], p.past_institutions || [], p.apella_field, p.register ? [p.register.institution, p.register.department] : [], ex?.heading_name], i, !!ex, p.elector_type)}><tr class="click" data-id="${esc(x.author_id)}">
+  return `<tbody ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], p.past_institutions || [], p.apella_field, p.register ? [p.register.institution, p.register.department] : [], ex?.heading_name], i, !!ex, x.elector_type, x.scores)}><tr class="click" data-id="${esc(x.author_id)}">
       <td>${i + 1}</td>
-      <td><b>${esc(a.name)}</b>${badge}${expertChip(ex)}${legalBadge(x.legal)}<div class="rowctl">${expertToggle(x.author_id)}${electorSelect(x.author_id, p.elector_type)}</div><div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · click for details</div></td>
-      <td><span class="pct" style="color:${color(res.overall_percent)}">${res.overall_percent}%</span><div class="bar"><div style="width:${res.overall_percent}%; background:${color(res.overall_percent)}"></div></div></td>
+      <td><b>${esc(a.name)}</b>${badge}${expertChip(ex)}${legalBadge(x.legal)}<div class="rowctl">${expertToggle(x.author_id)}${electorSelect(x.author_id, x.elector_type)}</div><div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · click for details</div></td>
+      <td>${scoreCell(x.scores, res.overall_percent)}</td>
       <td><div class="minibars">${top.map(s => `<div><div class="lbl"><span>${esc(s.name)}</span><span>${s.combined_score}</span></div><div class="bar" style="margin:0"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div></div>`).join("")}</div></td>
     </tr>${rel}
     <tr class="detail" data-id="${esc(x.author_id)}" ${state.open.has(x.author_id) ? "" : "hidden"}><td></td><td colspan="3">
+      ${x.scores ? `<div class="legal"><b>Scores:</b> combined ${x.scores.combined}% = formal title ${x.scores.formal ?? "–"}${x.scores.formal_reason ? ` <span class="meta">(${esc(x.scores.formal_reason)})</span>` : ""} · subarea analysis ${x.scores.subareas} · article share ${x.scores.articles ?? "–"}</div>` : ""}
       <p style="margin:0 0 6px">${esc(res.overall_justification)}</p>
       ${legalDetail(x.legal)}
 
@@ -530,11 +614,11 @@ async function showPool() {
     </section>
     <section>
       <h4>In the pool (${state.pool.length})</h4>
-      ${state.pool.length ? listControls("pool", "In the order added", false, true) : ""}
+      ${state.pool.length ? listControls("pool", "In the order added") : ""}
       ${state.pool.length ? `<table id="poolTable"><thead><tr><th>Researcher</th><th>Papers</th><th>Fetched</th><th></th></tr></thead><tbody>${state.pool.map((a, i) => `
         <tr ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.past_institutions || [], a.apella_field, a.register ? [a.register.institution, a.register.department, a.register.surname, a.register.first_name] : []], i, false, a.elector_type)}><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
           ${a.register ? `<div class="meta">Register: ${esc([a.register.rank, a.register.department, a.register.institution, a.register.apella_code ? "ΑΠΕΛΛΑ " + a.register.apella_code : ""].filter(Boolean).join(" · "))}</div>` : ""}
-          <div class="apella">${electorSelect(a.id, a.elector_type)}<span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" class="ro" data-apella="${esc(a.id)}" value="${esc(a.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small ed" data-apsave="${esc(a.id)}">Save</button></div></td>
+          <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" class="ro" data-apella="${esc(a.id)}" value="${esc(a.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small ed" data-apsave="${esc(a.id)}">Save</button></div></td>
           <td>${a.cached_papers}</td><td class="meta">${fmtDate(a.works_fetched_at)}</td>
           <td><button class="btn danger small ed" data-rm="${esc(a.id)}">Remove</button></td></tr>`).join("")}</tbody></table>`
         : `<div class="empty">No researchers yet. Search above, or open a discipline and use Find researchers.</div>`}
@@ -582,7 +666,7 @@ async function showPool() {
     catch (e) { alertInline(b.closest("td"), e.message); }
   });
   document.querySelectorAll("button[data-rm]").forEach(b => b.onclick = async () => { await api(`/api/pool/${b.dataset.rm}`, { method: "DELETE" }); showPool(); });
-  if ($("poolTable")) { bindListControls("pool", () => $("poolTable").tBodies[0]); bindElectorSelects($("poolTable")); }
+  if ($("poolTable")) { bindListControls("pool", () => $("poolTable").tBodies[0]); }
 }
 
 // ---------- import review ----------

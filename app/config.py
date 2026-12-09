@@ -17,8 +17,8 @@ def _float(name: str, default: float) -> float:
 # Light, high-volume tasks run on the fast, cheap model; short writing on the mid model;
 # everything else on CLAUDE_MODEL.
 FAST_TASKS = {"spelling", "classify"}
-MID_TASKS = {"baseline"}
-TASKS = ["decompose", "judge", "baseline", "classify", "greek_summary", "greek_expert", "spelling"]
+MID_TASKS = {"baseline", "formal"}
+TASKS = ["decompose", "judge", "formal", "baseline", "classify", "greek_summary", "greek_expert", "spelling"]
 
 
 @dataclass(frozen=True)
@@ -38,6 +38,11 @@ class Settings:
     elector_rules_path: str = os.getenv("ELECTOR_RULES_PATH", "rules/elector_rules.md")
     extensive_min_papers: int = int(_float("EXTENSIVE_MIN_PAPERS", 10))
     # Which papers count for the legal share and record: "core" only, or "broad" (core + adjacent).
+    # Combined score: weighted mean of the formal-title match, the subarea analysis and the article share.
+    # The formal (APELLA) subject is the primary legal criterion, so it weighs most.
+    weight_formal: float = max(0.0, _float("WEIGHT_FORMAL", 0.5))
+    weight_subareas: float = max(0.0, _float("WEIGHT_SUBAREAS", 0.3))
+    weight_articles: float = max(0.0, _float("WEIGHT_ARTICLES", 0.2))
     legal_share_basis: str = os.getenv("LEGAL_SHARE_BASIS", "broad").strip().lower()
 
     def elector_rules(self) -> str:

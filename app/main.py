@@ -144,6 +144,21 @@ def get_discipline(did: int):
     return {**d, "runs": db.list_runs(did)}
 
 
+class WeightsIn(BaseModel):
+    formal: float = Field(ge=0, le=1)
+    subareas: float = Field(ge=0, le=1)
+    articles: float = Field(ge=0, le=1)
+
+
+@app.put("/api/disciplines/{did}/weights")
+def set_weights(did: int, body: WeightsIn | None = None):
+    """Balance of the combined score for this discipline (the triangle control); no body resets to .env."""
+    _guard(service.get_discipline, did)
+    w = service.normalize_weights(body.model_dump()) if body else None
+    db.set_weights(did, w)
+    return {"weights": w or service.default_weights(), "default": w is None}
+
+
 @app.put("/api/disciplines/{did}")
 def update_discipline(did: int, d: DisciplineIn):
     _guard(service.get_discipline, did)
@@ -192,7 +207,7 @@ def list_experts(did: int):
     d = _guard(service.get_discipline, did)
     rows = db.list_experts(did)
     for e in rows:
-        e["legal"] = experts.legal_for(e, d["title"])
+        e["legal"] = experts.legal_for(e, d)
     return {"results": rows}
 
 
@@ -306,15 +321,18 @@ class ElectorTypeIn(BaseModel):
     elector_type: str | None = Field(default=None, pattern="^(internal|external)?$")
 
 
-@app.put("/api/authors/{author_id}/elector_type")
-def set_elector_type(author_id: str, body: ElectorTypeIn):
-    db.set_elector_type(author_id, body.elector_type or None)
+@app.put("/api/disciplines/{did}/authors/{author_id}/elector_type")
+def set_elector_type(did: int, author_id: str, body: ElectorTypeIn):
+    """Internal or external is a property of the researcher within one discipline."""
+    _guard(service.get_discipline, did)
+    db.set_elector_type(did, author_id, body.elector_type or None)
     return {"ok": True}
 
 
 @app.put("/api/authors/{author_id}/apella")
 def set_apella(author_id: str, body: ApellaIn):
     db.set_apella_field(author_id, (body.apella_field or "").strip())
+    service.refresh_formal_matches(author_id)  # new subject: score it against every discipline
     return {"ok": True}
 
 

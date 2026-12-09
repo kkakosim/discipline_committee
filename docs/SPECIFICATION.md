@@ -122,6 +122,8 @@ All are read once at import time from the environment or `.env`.
 | `ELECTOR_RULES_PATH` | `rules/elector_rules.md` | Legal criteria for same-subject electors (Greek text, `<!-- -->` comments stripped), sent to Claude for judging and Greek texts (§7.11). Editing it changes the discipline key, so rankings re-score. |
 | `LEGAL_SHARE_BASIS` | `broad` (Kosta's choice, 2026-12-09) | Papers counted for the 50% share and the extensive record: `core` (strict) or `broad` (core + adjacent). Part of the discipline key. |
 | `EXTENSIVE_MIN_PAPERS` | `10` | In-field papers that count as an "extensive published record" for the external path (a guess; the law gives no number). |
+| `WEIGHT_FORMAL`, `WEIGHT_SUBAREAS`, `WEIGHT_ARTICLES` | `0.5`, `0.3`, `0.2` | Default balance of the combined score for disciplines whose balance was never set (normalized to sum 1). |
+| `MODEL_FORMAL` | empty | Override for the formal-subject match (default Sonnet 5.5). |
 | `ADMIN_PASSWORD` | empty | Password for changes (§7.13). Empty: everything open (local use only). |
 | `MODEL_<TASK>` | empty | Per-task override, e.g. `MODEL_CLASSIFY=claude-opus-5-5`. Tasks: DECOMPOSE, JUDGE, BASELINE, CLASSIFY, GREEK_SUMMARY, GREEK_EXPERT, SPELLING. |
 | `OPENALEX_API_KEY` | (none) | Optional. Raises the daily OpenAlex budget 10x and enables cursor paging. Sent as `Authorization: Bearer`. |
@@ -157,7 +159,8 @@ All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex o
 | `GET /api/pool` | | Pool members with `cached_papers`, `works_fetched_at`. |
 | `POST /api/pool` | `{author_id: "A..."}` | Fetches profile and papers, adds to pool. |
 | `DELETE /api/pool/{author_id}` | | Removes from pool (cached papers stay). |
-| `PUT /api/authors/{author_id}/elector_type` | `{elector_type: "internal" \| "external" \| null}` | Internal = member of the department; external = anyone else. |
+| `PUT /api/disciplines/{did}/authors/{author_id}/elector_type` | `{elector_type: "internal" \| "external" \| null}` | Per discipline. Internal = member of the department; external = anyone else. |
+| `PUT /api/disciplines/{did}/weights` | `{formal, subareas, articles}` or no body | Stores the combined-score balance (normalized to sum 1); no body resets to the `.env` default. |
 | `PUT /api/authors/{author_id}/apella` | `{apella_field: str \| null}` | Sets the researcher's APELLA subject (max 500 chars). |
 | `GET /api/disciplines/{id}/experts` | | `{results: [expert]}` (§7.7). |
 | `POST /api/imports?filename=` | raw .xlsx bytes (max 10 MB) | `{import_id}`; parsing is immediate, matching runs in the background. |
@@ -436,8 +439,8 @@ over name, alternative names, current and past affiliations, register data and A
 Text is folded to one spelling: accents removed, Greek transliterated (ου→ou, μπ→b, θ→th, …,
 y→i, ph→f), so «Κοκκόρης», "kokkoris" and "Kokkóris" match each other. Surname sorting uses the
 last word of the name. The listing also has two independent filters, *Experts / Relevant only* and *Internal / External / Type
-not set*; each row carries its own **Expert** tick and **Internal / External** selector, so any
-combination is possible. The pool has the type filter.
+not set*; each row carries its own **Expert** tick and **Internal / External** selector (both per
+discipline), so any combination is possible.
 
 ### 7.13 Access: public viewing, password for changes (`app/auth.py`)
 
@@ -452,16 +455,43 @@ cookie (`<expiry>.<HMAC>` keyed by the password, 30 days, Secure behind HTTPS); 
 «© Konstantinos E Kakosimos» linking to https://kkakosim.github.io (no footer); the model name is no longer
 shown on the page.
 
+### 7.14 Three criteria, the combined score and per-discipline roles
+
+The pool is global; **Internal / External** and **Expert** are properties of a researcher *within a
+discipline* (`discipline_members`, `discipline_experts`). Following the legal framing, each ranked
+researcher gets three separate scores (0-100) for the discipline:
+
+| Criterion | Source | Notes |
+|---|---|---|
+| Formal title | `service.formal_match`: APELLA subject vs discipline. 100 for literal identity (no Claude call), else Claude (`formal` task, Sonnet 5.5, effort low) on a fixed scale: 85-99 same subject in other words, 60-84 same scientific field, 30-59 same broad discipline, 0-29 other field | Cached in `formal_matches`. Computed during ranking and, in the background, for every discipline when an APELLA subject is saved. ≥ 60 decides "same scientific field" for the legal path (§7.11); without an APELLA subject the judge's same-field opinion is used. Never computed while serving a page (viewing costs nothing). |
+| Subarea analysis | the existing match % (§7.3) | Claude judgment + similarity over the subareas. |
+| Article share | `in_field_percent` from the paper classification (core + adjacent by default) | §7.7 step 2. |
+
+**Combined** = weighted mean of the three with the discipline's balance (`weights_json`, default
+from `WEIGHT_*` = 0.5 / 0.3 / 0.2, i.e. the formal title weighs most). A missing criterion (no
+APELLA subject, or an old result without the article share) is left out and the rest renormalized;
+the UI flags "no APELLA subject". The ranking is ordered by combined score and can be sorted by any
+of the four, or by surname.
+
+The balance is set with a triangle control (barycentric coordinates: corners formal title,
+subareas, articles; the point's weights always sum to 1, rounded to whole percents). Dragging
+recomputes the combined scores and the order instantly in the browser with no AI calls; on release
+it is stored for the discipline (signed-in users; viewers can explore without saving). **Reset to
+default** returns to the `.env` balance. The baseline (§7.6) still compares the subarea analysis
+score; its cut line shows only when sorting by subareas.
+
 ## 8. Data model (SQLite)
 
 | Table | Columns | Notes |
 |---|---|---|
-| `authors` | `id` PK, `profile_json`, `works_fetched_at`, `in_pool` (0/1), `added_at`, `apella_field`, `metadata_json` (register columns from an import), `elector_type` (internal / external) | Every looked-up author; pool membership is a flag. |
+| `authors` | `id` PK, `profile_json`, `works_fetched_at`, `in_pool` (0/1), `added_at`, `apella_field`, `metadata_json` (register columns from an import), `elector_type` (legacy, cleared by the migration) | Every looked-up author; pool membership is a flag. |
 | `works` | (`author_id`, `id`) PK, `work_json` | Normalized papers per author; replaced on each fetch. |
 | `embeddings` | (`work_id`, `model`) PK, `vector_json` | Neural vectors only. `work_id` holds `<work id>:<sha1 of text>` so changed text is re-embedded. |
-| `disciplines` | `id` PK, `title`, `description`, `decomposition_json`, `decomposition_key`, `created_at`, `updated_at`, `greek_summary_json`, `greek_summary_key` | |
+| `disciplines` | `id` PK, `title`, `description`, `decomposition_json`, `decomposition_key`, `created_at`, `updated_at`, `greek_summary_json`, `greek_summary_key`, `weights_json` (combined-score balance) | |
 | `runs` | `id` PK, `discipline_id`, `discipline_key`, `author_ids_json`, `status`, `error`, `created_at`, `finished_at`, `baseline_author_id`, `baseline_status`, `baseline_error` | Baseline columns are added by migration. |
 | `discipline_experts` | (`discipline_id`, `author_id`) PK, `status`, `error`, `stats_json`, `heading_name`, `heading_institution`, `justification`, `indicative_json`, `edited`, `created_at`, `updated_at` | Subject matter experts per discipline. |
+| `discipline_members` | (`discipline_id`, `author_id`) PK, `elector_type` | Internal / external per discipline. A one-time migration copied the old global value to every discipline the researcher appeared in (a ranking or the expert list). |
+| `formal_matches` | (`discipline_id`, `text_key`, `apella_norm`) PK, `score`, `reason`, `created_at` | Cached formal-subject matches; `text_key` hashes the discipline text, rules and model. |
 | `imports` | `id` PK, `filename`, `status` (matching / ready / failed), `error`, `created_at` | Bulk imports. |
 | `import_rows` | (`import_id`, `row_no`) PK, `data_json`, `status`, `variants_json`, `institution_en`, `candidates_json`, `chosen_author_id`, `error` | Row status: pending, ready, error, adding, added, skipped. |
 | `baseline_notes` | (`run_id`, `baseline_author_id`, `author_id`) PK, `justification`, `error`, `created_at` | Relevance justifications for researchers at or above a baseline. |

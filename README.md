@@ -25,6 +25,10 @@ match a scientific discipline.
   extensive record, and shows which path applies.
 - **Access.** Viewing is public; set `ADMIN_PASSWORD` in `.env` so that adding or changing anything
   (and every call that costs API credit) needs **Sign in to edit**. Required on a server.
+- **Three criteria.** Per discipline, each researcher gets a formal-title score (APELLA subject vs the
+  discipline; identical = 100), the subarea analysis and the article share, plus a combined score
+  whose balance is set per discipline with a triangle control (default 50/30/20 in `.env`).
+  Internal / External and Expert are set per discipline.
 - **Filter and sort.** Researcher lists filter as you type (names and affiliations, Greek or Latin,
   accents ignored) and sort by surname; the listing has an "Experts only" filter.
 - **Subject matter experts.** Per discipline, tick **Expert** on researchers in the listing. Each gets a Greek justification in the committee template's structure (paper counts, share

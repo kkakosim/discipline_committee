@@ -79,6 +79,21 @@ CREATE TABLE IF NOT EXISTS discipline_experts (
     updated_at REAL NOT NULL,
     PRIMARY KEY (discipline_id, author_id)
 );
+CREATE TABLE IF NOT EXISTS discipline_members (
+    discipline_id INTEGER NOT NULL,
+    author_id TEXT NOT NULL,
+    elector_type TEXT,                 -- internal | external, per discipline
+    PRIMARY KEY (discipline_id, author_id)
+);
+CREATE TABLE IF NOT EXISTS formal_matches (
+    discipline_id INTEGER NOT NULL,
+    text_key TEXT NOT NULL,            -- hash of the discipline text, rules and model
+    apella_norm TEXT NOT NULL,         -- normalized APELLA subject
+    score INTEGER NOT NULL,            -- 0-100, 100 = literal identity
+    reason TEXT,
+    created_at REAL NOT NULL,
+    PRIMARY KEY (discipline_id, text_key, apella_norm)
+);
 CREATE TABLE IF NOT EXISTS imports (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     filename TEXT NOT NULL,
@@ -133,10 +148,21 @@ def connect():
                 conn.execute("ALTER TABLE authors ADD COLUMN apella_field TEXT")
             if "metadata_json" not in cols:
                 conn.execute("ALTER TABLE authors ADD COLUMN metadata_json TEXT")
-            if "elector_type" not in cols:  # 'internal' (member of the department) or 'external'
+            if "elector_type" not in cols:  # legacy global type; now per discipline (discipline_members)
                 conn.execute("ALTER TABLE authors ADD COLUMN elector_type TEXT")
+            # One-time move of the old global type to every discipline the researcher appears in
+            # (a ranking or the expert list); the global column is then cleared.
+            legacy = conn.execute("SELECT id, elector_type FROM authors WHERE elector_type IS NOT NULL").fetchall()
+            for aid, kind in legacy:
+                dids = {r[0] for r in conn.execute(
+                    "SELECT DISTINCT r.discipline_id FROM results x JOIN runs r ON r.id = x.run_id WHERE x.author_id = ? "
+                    "UNION SELECT discipline_id FROM discipline_experts WHERE author_id = ?", (aid, aid))}
+                for did in dids:
+                    conn.execute("INSERT OR IGNORE INTO discipline_members (discipline_id, author_id, elector_type) "
+                                 "VALUES (?, ?, ?)", (did, aid, kind))
+                conn.execute("UPDATE authors SET elector_type = NULL WHERE id = ?", (aid,))
             d_cols = {r[1] for r in conn.execute("PRAGMA table_info(disciplines)")}
-            for col in ("greek_summary_json TEXT", "greek_summary_key TEXT"):
+            for col in ("greek_summary_json TEXT", "greek_summary_key TEXT", "weights_json TEXT"):
                 if col.split()[0] not in d_cols:
                     conn.execute(f"ALTER TABLE disciplines ADD COLUMN {col}")
             run_cols = {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
@@ -179,11 +205,11 @@ def list_pool() -> list[dict]:
     with connect() as c:
         rows = c.execute(
             "SELECT a.profile_json, a.works_fetched_at, a.added_at, "
-            "(SELECT COUNT(*) FROM works w WHERE w.author_id = a.id) AS n, a.apella_field, a.metadata_json, a.elector_type "
+            "(SELECT COUNT(*) FROM works w WHERE w.author_id = a.id) AS n, a.apella_field, a.metadata_json "
             "FROM authors a WHERE a.in_pool = 1 ORDER BY a.added_at"
         ).fetchall()
     return [{**json.loads(r[0]), "works_fetched_at": r[1], "added_at": r[2], "cached_papers": r[3],
-             "apella_field": r[4], "register": json.loads(r[5]) if r[5] else None, "elector_type": r[6]} for r in rows]
+             "apella_field": r[4], "register": json.loads(r[5]) if r[5] else None} for r in rows]
 
 
 def set_author_metadata(author_id: str, meta: dict) -> None:
@@ -196,16 +222,38 @@ def set_apella_field(author_id: str, text: str | None) -> None:
         c.execute("UPDATE authors SET apella_field = ? WHERE id = ?", (text or None, author_id))
 
 
-def set_elector_type(author_id: str, kind: str | None) -> None:
+def set_elector_type(did: int, author_id: str, kind: str | None) -> None:
+    """Internal or external for one discipline."""
     with connect() as c:
-        c.execute("UPDATE authors SET elector_type = ? WHERE id = ?", (kind or None, author_id))
+        c.execute("INSERT INTO discipline_members (discipline_id, author_id, elector_type) VALUES (?, ?, ?) "
+                  "ON CONFLICT (discipline_id, author_id) DO UPDATE SET elector_type = excluded.elector_type",
+                  (did, author_id, kind or None))
 
 
-def get_legal_fields(author_id: str) -> tuple[str | None, str | None]:
-    """(APELLA subject, elector type) of a researcher."""
+def get_elector_type(did: int, author_id: str) -> str | None:
     with connect() as c:
-        row = c.execute("SELECT apella_field, elector_type FROM authors WHERE id = ?", (author_id,)).fetchone()
-    return (row[0], row[1]) if row else (None, None)
+        row = c.execute("SELECT elector_type FROM discipline_members WHERE discipline_id = ? AND author_id = ?",
+                        (did, author_id)).fetchone()
+    return row[0] if row else None
+
+
+def elector_types(did: int) -> dict[str, str]:
+    with connect() as c:
+        return {r[0]: r[1] for r in c.execute(
+            "SELECT author_id, elector_type FROM discipline_members WHERE discipline_id = ? AND elector_type IS NOT NULL", (did,))}
+
+
+def get_formal_match(did: int, text_key: str, apella_norm: str) -> dict | None:
+    with connect() as c:
+        row = c.execute("SELECT score, reason FROM formal_matches WHERE discipline_id = ? AND text_key = ? AND apella_norm = ?",
+                        (did, text_key, apella_norm)).fetchone()
+    return {"score": row[0], "reason": row[1]} if row else None
+
+
+def save_formal_match(did: int, text_key: str, apella_norm: str, score: int, reason: str) -> None:
+    with connect() as c:
+        c.execute("INSERT OR REPLACE INTO formal_matches VALUES (?, ?, ?, ?, ?, ?)",
+                  (did, text_key, apella_norm, score, reason, time.time()))
 
 
 def get_apella_field(author_id: str) -> str | None:
@@ -260,7 +308,13 @@ def save_embeddings(vectors: dict[str, list[float]], model: str) -> None:
 def _discipline(row) -> dict:
     d = dict(row)
     d["decomposition"] = json.loads(d.pop("decomposition_json")) if d.get("decomposition_json") else None
+    d["weights"] = json.loads(d.pop("weights_json")) if d.get("weights_json") else None  # None: .env defaults
     return d
+
+
+def set_weights(did: int, weights: dict | None) -> None:
+    with connect() as c:
+        c.execute("UPDATE disciplines SET weights_json = ? WHERE id = ?", (json.dumps(weights) if weights else None, did))
 
 
 def create_discipline(title: str, description: str) -> dict:
@@ -287,6 +341,8 @@ def delete_discipline(did: int) -> None:
     with connect() as c:
         c.execute("DELETE FROM results WHERE discipline_id = ?", (did,))
         c.execute("DELETE FROM discipline_experts WHERE discipline_id = ?", (did,))
+        c.execute("DELETE FROM discipline_members WHERE discipline_id = ?", (did,))
+        c.execute("DELETE FROM formal_matches WHERE discipline_id = ?", (did,))
         c.execute("DELETE FROM runs WHERE discipline_id = ?", (did,))
         c.execute("DELETE FROM disciplines WHERE id = ?", (did,))
 
@@ -439,8 +495,10 @@ def delete_expert(did: int, author_id: str) -> None:
 def list_experts(did: int) -> list[dict]:
     with connect() as c:
         rows = c.execute(
-            "SELECT e.*, a.profile_json, a.apella_field, a.elector_type FROM discipline_experts e "
-            "LEFT JOIN authors a ON a.id = e.author_id WHERE e.discipline_id = ? ORDER BY e.created_at",
+            "SELECT e.*, a.profile_json, a.apella_field, m.elector_type FROM discipline_experts e "
+            "LEFT JOIN authors a ON a.id = e.author_id "
+            "LEFT JOIN discipline_members m ON m.discipline_id = e.discipline_id AND m.author_id = e.author_id "
+            "WHERE e.discipline_id = ? ORDER BY e.created_at",
             (did,),
         ).fetchall()
     out = []

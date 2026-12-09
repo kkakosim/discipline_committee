@@ -48,6 +48,8 @@ def fake_claude(requests_seen):
             out = {"rows": [{"row_no": r["row_no"], "latin_names": ["Spyros Pandis", "Spyridon Pandis", "Spyros Pandisи"] if r["surname"] == "ΠΑΝΔΗΣ" or "Πανδής" in r.get("full_name", "") else [f"{r['first_name'].title()} {r['surname'].title()}"],
                              "institution_en": "University of Patras" if r["institution"] == "ΠΑΝΕΠΙΣΤΗΜΙΟ ΠΑΤΡΩΝ" else r["institution"],
                              "department_en": ""} for r in rows]}
+        elif content.startswith("<discipline_title>"):
+            out = {"score": 70, "reason": "Machine learning overlaps robot learning."}
         elif "<papers>" in content:
             out = {"papers": [{"id": "W1", "verdict": "core"}, {"id": "W2", "verdict": "adjacent"}, {"id": "W999", "verdict": "core"}]}
         elif content.startswith("<title>"):
@@ -136,19 +138,47 @@ def test_discipline_pool_and_ranking(env):
     assert top["subareas"][0]["evidence"][0]["id"] == "W1"
     assert calls_by_kind == {"decompose": 1, "judge": 2}
 
-    # Legal path: needs the elector type; the classifier puts W1 (of A1's papers) in the field.
-    assert top.get("legal_inputs", {}).get("same_scientific_field") is True or run["ranking"][0]["legal"]
+    # Legal path: needs the elector type, which is set per discipline.
+    did = d["id"]
     leg = {x["author_id"]: x["legal"] for x in run["ranking"]}
     assert leg["A1"]["path"] == "type_missing"
-    assert c.put("/api/authors/A1/elector_type", json={"elector_type": "bogus"}).status_code == 422
-    c.put("/api/authors/A1/elector_type", json={"elector_type": "external"})
-    c.put("/api/authors/A2/apella", json={"apella_field": "ROBOT  Learning"})
-    c.put("/api/authors/A2/elector_type", json={"elector_type": "internal"})
-    leg = {x["author_id"]: x["legal"] for x in c.get(f"/api/runs/{run['id']}").json()["ranking"]}
-    assert leg["A1"]["path"] in ("external_field", "not_met") and leg["A1"]["elector_type"] == "external"
-    assert leg["A2"]["path"] == "identity" and leg["A2"]["literal_identity"] and leg["A2"]["stale"]
-    assert next(a for a in c.get("/api/pool").json()["results"] if a["id"] == "A2")["elector_type"] == "internal"
-    assert "<criteria>" in seen[1]["system"][0]["text"] if isinstance(seen[1]["system"], list) else "<criteria>" in seen[1]["system"]
+    assert c.put(f"/api/disciplines/{did}/authors/A1/elector_type", json={"elector_type": "bogus"}).status_code == 422
+    c.put(f"/api/disciplines/{did}/authors/A1/elector_type", json={"elector_type": "external"})
+    c.put("/api/authors/A2/apella", json={"apella_field": "ROBOT  Learning"})   # literal identity: no Claude call
+    c.put(f"/api/disciplines/{did}/authors/A2/elector_type", json={"elector_type": "internal"})
+    rep = c.get(f"/api/runs/{run['id']}").json()["ranking"]
+    rows = {x["author_id"]: x for x in rep}
+    assert rows["A1"]["legal"]["path"] in ("external_field", "not_met") and rows["A1"]["elector_type"] == "external"
+    assert rows["A2"]["legal"]["path"] == "identity" and rows["A2"]["legal"]["literal_identity"]
+    # Three criteria and the combined score: A2's formal match (100) lifts it to the top.
+    s2 = rows["A2"]["scores"]
+    assert s2["formal"] == 100 and s2["subareas"] == rows["A2"]["result"]["overall_percent"] and s2["articles"] is not None
+    assert rows["A1"]["scores"]["formal"] is None and rows["A1"]["scores"]["formal_missing"]
+    assert rep[0]["author_id"] == "A2" and s2["combined"] == round((100 * 0.5 + s2["subareas"] * 0.3 + s2["articles"] * 0.2), 1)
+    # The balance is per discipline: all weight on the subarea analysis ranks by that alone.
+    assert c.put(f"/api/disciplines/{did}/weights", json={"formal": 0, "subareas": 2, "articles": 0}).status_code == 422
+    w = c.put(f"/api/disciplines/{did}/weights", json={"formal": 0, "subareas": 1, "articles": 0}).json()["weights"]
+    assert w == {"formal": 0.0, "subareas": 1.0, "articles": 0.0}
+    r_sub = {x["author_id"]: x["scores"] for x in c.get(f"/api/runs/{run['id']}").json()["ranking"]}
+    assert r_sub["A2"]["combined"] == r_sub["A2"]["subareas"]
+    assert c.get(f"/api/disciplines/{did}").json()["weights_effective"]["subareas"] == 1.0
+    assert c.put(f"/api/disciplines/{did}/weights").json()["default"] is True
+    assert c.get(f"/api/disciplines/{did}").json()["weights_effective"] == {"formal": 0.5, "subareas": 0.3, "articles": 0.2}
+    # A non-identical APELLA subject is scored by Claude in the background and cached.
+    c.put("/api/authors/A1/apella", json={"apella_field": "Μηχανική Μάθηση"})
+    for _ in range(100):
+        a1 = {x["author_id"]: x for x in c.get(f"/api/runs/{run['id']}").json()["ranking"]}["A1"]
+        if a1["scores"]["formal"] is not None:
+            break
+        time.sleep(0.02)
+    assert a1["scores"]["formal"] == 70 and a1["legal"]["same_scientific_field"] is True
+    formal_call = next(b for b in seen if b["messages"][0]["content"].startswith("<discipline_title>"))
+    assert formal_call["model"] == "claude-sonnet-5-5"
+    # Another discipline has its own (empty) types.
+    d2 = c.post("/api/disciplines", json={"title": "Other field", "description": "Something else entirely, for the test."}).json()
+    assert c.get(f"/api/disciplines/{d2['id']}/experts").status_code == 200
+    assert db.elector_types(d2["id"]) == {} and db.elector_types(did) == {"A1": "external", "A2": "internal"}
+    c.put("/api/authors/A1/apella", json={"apella_field": ""})
 
     # Baseline: A1. A2 scores the same, so it gets a relevance justification.
     rid = run["id"]

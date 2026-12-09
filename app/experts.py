@@ -90,15 +90,18 @@ def generate(did: int, author_id: str) -> None:
         prompt_stats = {k: stats[k] for k in ("total_publications", "since_year", "articles_and_reviews",
                                               "total_citations", "in_field_publications", "in_field_percent",
                                               "in_field_citations")}
-        apella, kind = db.get_legal_fields(author_id)
-        # Path before the same-field judgment, which the writer makes for external researchers.
-        pre = legal.determine(kind, apella, d["title"], stats["in_field_publications"], stats["in_field_percent"], True)
+        apella, kind = db.get_apella_field(author_id), db.get_elector_type(did, author_id)
+        fm = service.formal_match_safe(d, apella)
+        # Path before the writer's same-field judgment, which counts when there is no formal-subject match.
+        pre = legal.determine(kind, apella, d["title"], stats["in_field_publications"], stats["in_field_percent"],
+                              fm["score"] >= service.FORMAL_SAME_FIELD if fm else True)
         path = "external_candidate" if pre["path"] == "external_field" else pre["path"]
         legal_in = {"path": path, "elector_type": kind or None, "literal_identity": pre["literal_identity"],
-                    "extensive_record": pre["extensive_record"], "in_field_percent": stats["in_field_percent"]}
+                    "extensive_record": pre["extensive_record"], "in_field_percent": stats["in_field_percent"],
+                    "formal_subject_match": fm}
         text = llm.greek_expert_justification(d["title"], summary["summary_bullets"], researcher,
                                               apella, prompt_stats, papers, legal_in)
-        stats["same_scientific_field"] = text.same_scientific_field
+        stats["same_scientific_field"] = (fm["score"] >= service.FORMAL_SAME_FIELD) if fm else text.same_scientific_field
         stats["apella_used"] = apella or None
         by_id = {w["id"]: w for w in inside}
         picked = [by_id[i] for i in text.indicative_work_ids if i in by_id][:5]
@@ -120,13 +123,17 @@ def generate(did: int, author_id: str) -> None:
         db.upsert_expert(did, author_id, status="error", error=f"Unexpected error: {e}")
 
 
-def legal_for(e: dict, discipline_title: str) -> dict | None:
-    """Legal path of a marked expert, from the exact paper count and the current APELLA subject and type."""
+def legal_for(e: dict, d: dict) -> dict | None:
+    """Legal path of a marked expert, from the exact paper count, the current APELLA subject, the elector type
+    in this discipline and the cached formal-subject match."""
     st = e.get("stats")
     if not st:
         return None
-    out = legal.determine(e.get("elector_type"), e.get("apella_field"), discipline_title, st["in_field_publications"],
-                          st["in_field_percent"], st.get("same_scientific_field"))
+    fm = service.formal_match(d, e.get("apella_field"), compute=False)
+    same = fm["score"] >= service.FORMAL_SAME_FIELD if fm else st.get("same_scientific_field")
+    out = legal.determine(e.get("elector_type"), e.get("apella_field"), d["title"], st["in_field_publications"],
+                          st["in_field_percent"], same)
+    out["formal"] = fm
     out["core_publications"], out["adjacent_publications"] = st.get("core_publications"), st.get("adjacent_publications")
     out["stale"] = "apella_used" in st and (e.get("apella_field") or None) != st["apella_used"]
     return out
