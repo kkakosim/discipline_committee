@@ -155,6 +155,19 @@ class WeightsIn(BaseModel):
     articles: float = Field(ge=0, le=1)
 
 
+class SubaggIn(BaseModel):
+    peak_k: int = Field(ge=1, le=10)
+    peak_share: float = Field(ge=0, le=1)
+
+
+@app.put("/api/disciplines/{did}/subarea_aggregation")
+def set_subagg(did: int, body: SubaggIn | None = None):
+    """How subarea scores combine into the subarea criterion (peaks vs mean); no body resets to .env."""
+    _guard(service.get_discipline, did)
+    db.set_subagg(did, body.model_dump() if body else None)
+    return _guard(service.get_discipline, did)["subagg_effective"]
+
+
 @app.put("/api/disciplines/{did}/weights")
 def set_weights(did: int, body: WeightsIn | None = None):
     """Balance of the combined score for this discipline (the triangle control); no body resets to .env."""

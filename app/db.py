@@ -173,7 +173,7 @@ def connect():
                                  "VALUES (?, ?, ?)", (did, aid, kind))
                 conn.execute("UPDATE authors SET elector_type = NULL WHERE id = ?", (aid,))
             d_cols = {r[1] for r in conn.execute("PRAGMA table_info(disciplines)")}
-            for col in ("greek_summary_json TEXT", "greek_summary_key TEXT", "weights_json TEXT", "screen_json TEXT"):
+            for col in ("greek_summary_json TEXT", "greek_summary_key TEXT", "weights_json TEXT", "screen_json TEXT", "subagg_json TEXT"):
                 if col.split()[0] not in d_cols:
                     conn.execute(f"ALTER TABLE disciplines ADD COLUMN {col}")
             e_cols = {r[1] for r in conn.execute("PRAGMA table_info(discipline_experts)")}
@@ -324,12 +324,18 @@ def _discipline(row) -> dict:
     d = dict(row)
     d["decomposition"] = json.loads(d.pop("decomposition_json")) if d.get("decomposition_json") else None
     d["weights"] = json.loads(d.pop("weights_json")) if d.get("weights_json") else None  # None: .env defaults
+    d["subagg"] = json.loads(d.pop("subagg_json")) if d.get("subagg_json") else None  # None: .env defaults
     return d
 
 
 def set_weights(did: int, weights: dict | None) -> None:
     with connect() as c:
         c.execute("UPDATE disciplines SET weights_json = ? WHERE id = ?", (json.dumps(weights) if weights else None, did))
+
+
+def set_subagg(did: int, agg: dict | None) -> None:
+    with connect() as c:
+        c.execute("UPDATE disciplines SET subagg_json = ? WHERE id = ?", (json.dumps(agg) if agg else None, did))
 
 
 def save_screen(did: int, screen: dict | None) -> None:

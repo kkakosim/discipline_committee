@@ -43,6 +43,10 @@ class Settings:
     weight_formal: float = max(0.0, _float("WEIGHT_FORMAL", 0.5))
     weight_subareas: float = max(0.0, _float("WEIGHT_SUBAREAS", 0.3))
     weight_articles: float = max(0.0, _float("WEIGHT_ARTICLES", 0.2))
+    # Subarea criterion: share × mean of the best SUBAREA_PEAK_K subarea scores + (1 - share) × weighted mean of all,
+    # so a few very strong subareas count more than a plain average. Share 0: the plain weighted mean.
+    subarea_peak_k: int = int(_float("SUBAREA_PEAK_K", 2))
+    subarea_peak_share: float = min(1.0, max(0.0, _float("SUBAREA_PEAK_SHARE", 0.7)))
     legal_share_basis: str = os.getenv("LEGAL_SHARE_BASIS", "broad").strip().lower()
     # Tiered scoring: the judge (MODEL_JUDGE, Sonnet by default) scores everyone; the review model (MODEL_REVIEW,
     # Opus by default) then checks and refines some scorings. REVIEW_MODE: "selected" (the top REVIEW_TOP_N of a

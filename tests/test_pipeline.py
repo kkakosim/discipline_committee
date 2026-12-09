@@ -162,7 +162,7 @@ def test_discipline_pool_and_ranking(env):
     assert rows["A2"]["legal"]["path"] == "identity" and rows["A2"]["legal"]["literal_identity"]
     # Three criteria and the combined score: A2's formal match (100) lifts it to the top.
     s2 = rows["A2"]["scores"]
-    assert s2["formal"] == 100 and s2["subareas"] == rows["A2"]["result"]["overall_percent"] and s2["articles"] is not None
+    assert s2["formal"] == 100 and s2["subareas"] >= rows["A2"]["result"]["overall_percent"] and s2["articles"] is not None
     assert rows["A1"]["scores"]["formal"] is None and rows["A1"]["scores"]["formal_missing"]
     assert rep[0]["author_id"] == "A2" and s2["combined"] == round((100 * 0.5 + s2["subareas"] * 0.3 + s2["articles"] * 0.2), 1)
     # The balance is per discipline: all weight on the subarea analysis ranks by that alone.
@@ -678,3 +678,25 @@ def test_add_to_shortlist_and_rerank_latest(env):
     assert est["researchers"] == 2 and est["to_score"] == 2
     run2 = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={"scope": "last_run"}).json()["run_id"])
     assert sorted(r["author_id"] for r in run2["ranking"]) == ["A2", "A3"]
+
+
+def test_subarea_peaks(env):
+    calls, seen = env
+    res = {"overall_percent": 40.0, "subareas": [{"combined_score": v} for v in (90, 80, 20, 10)]}
+    assert service.subarea_criterion(res, {"peak_k": 2, "peak_share": 0.7}) == round(0.7 * 85 + 0.3 * 40, 1)
+    assert service.subarea_criterion(res, {"peak_k": 2, "peak_share": 0}) == 40.0
+    # never below the weighted mean; at most all but one subarea count as "best"
+    assert service.subarea_criterion({"overall_percent": 80.0, "subareas": [{"combined_score": 90}, {"combined_score": 10}]},
+                                     {"peak_k": 2, "peak_share": 0.7}) == round(0.7 * 90 + 0.3 * 80, 1)
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    c.post("/api/pool", json={"author_id": "A1"})
+    run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+    sc = run["ranking"][0]["scores"]
+    assert sc["subareas"] > sc["subareas_mean"]          # peaks count more than the plain mean
+    assert c.put(f"/api/disciplines/{d['id']}/subarea_aggregation", json={"peak_k": 1, "peak_share": 0}).json() == {"peak_k": 1, "peak_share": 0.0}
+    judges = calls_by_kind["judge"]
+    sc2 = c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["scores"]
+    assert sc2["subareas"] == sc2["subareas_mean"] and calls_by_kind["judge"] == judges   # no new AI call
+    assert c.put(f"/api/disciplines/{d['id']}/subarea_aggregation").json()["peak_share"] == 0.7

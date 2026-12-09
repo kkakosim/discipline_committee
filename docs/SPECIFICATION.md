@@ -119,6 +119,7 @@ All are read once at import time from the environment or `.env`.
 | `CLAUDE_MODEL` | `claude-opus-5-5` | Strong tier: decomposition, the review of selected scorings, Greek texts. |
 | `CLAUDE_MODEL_MID` | `claude-sonnet-5-5` | Mid tier: first-pass scoring (judge), formal-title match, baseline justifications. |
 | `CLAUDE_MODEL_FAST` | `claude-haiku-5-5` | Cheap tier: Latin spellings of Greek names, paper-in-field classification, screening profiles. |
+| `SUBAREA_PEAK_K`, `SUBAREA_PEAK_SHARE` | `2`, `0.7` | Default subarea aggregation (§7.14): share × mean of the best K subareas + (1 − share) × weighted mean, never below the weighted mean; K is capped at all-but-one subarea. Per discipline in the UI. |
 | `REVIEW_MODE` | `selected` | Tiered scoring (§7.16): `selected` (top of the ranking, borderline scores, decisive same-field verdicts), `all`, or `off` (single tier). Opus only: `MODEL_JUDGE=claude-opus-5-5` and `REVIEW_MODE=off`. |
 | `REVIEW_TOP_N`, `REVIEW_THRESHOLD`, `REVIEW_BAND` | `5`, `50`, `10` | The review covers the top N by combined score and subarea scores within BAND points of THRESHOLD. |
 | `SCREEN_MIN_SIMILARITY`, `SCREEN_MIN_FORMAL`, `SCREEN_MIN_KEEP` | `40`, `60`, `10` | Screening stage 0 (§7.17): pass with paper similarity ≥ the first or formal-title match ≥ the second; at least MIN_KEEP pass. |
@@ -497,6 +498,14 @@ it is stored for the discipline (signed-in users; viewers can explore without sa
 default** returns to the `.env` balance. The baseline (§7.6) still compares the subarea analysis
 score; its cut line shows only when sorting by subareas.
 
+**Subarea criterion (peaks).** A few very strong subareas count more than a plain average: the
+subarea criterion is `peak_share × mean(best peak_k subarea scores) + (1 − peak_share) × weighted
+mean` (the weighted mean is `overall_percent`), never lower than the weighted mean, with `peak_k`
+capped at all but one subarea. Set per discipline under the balance control (stored in
+`disciplines.subagg_json`, `PUT /api/disciplines/{id}/subarea_aggregation {peak_k, peak_share}`; no
+body resets to `.env`). Recomputed from stored subarea scores in the browser and server: no Claude
+call. The row details show the formula with the numbers used.
+
 ### 7.15 Ranking options, cost estimate, export
 
 - **Re-fetch papers** and **Re-score all** are separate options, both off by default. Default
@@ -599,7 +608,7 @@ papers_considered}`, `cache {source, fetched_at}`, `digest {subarea: [[id, title
 
 ## 9. Testing
 
-- `python -m pytest -q` runs 18 offline tests. OpenAlex functions are monkeypatched; Claude is
+- `python -m pytest -q` runs 19 offline tests. OpenAlex functions are monkeypatched; Claude is
   replaced by a real `anthropic.Anthropic` client over an `httpx2.MockTransport` (the SDK uses
   `httpx2`, not `httpx`), so the request shape (model, effort, fallbacks, JSON schema) is checked.
 - Covered: discipline CRUD, pool add/remove, whole-pool and subset runs, result reuse, re-scoring

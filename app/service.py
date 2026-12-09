@@ -87,6 +87,7 @@ def get_discipline(did: int) -> dict:
     d["key"] = discipline_key(d)
     d["decomposition_current"] = d.get("decomposition_key") == d["key"]
     d["weights_effective"], d["weights_default"] = discipline_weights(d), default_weights()
+    d["subagg_effective"], d["subagg_default"] = discipline_subagg(d), default_subagg()
     return d
 
 
@@ -210,7 +211,8 @@ def select_for_review(d: dict, results: dict[str, dict]) -> dict[str, list[str]]
         return {aid: ["all scorings are reviewed (REVIEW_MODE=all)"] for aid in todo}
     weights = discipline_weights(d)
     formal = {aid: formal_match(d, db.get_apella_field(aid), compute=False) for aid in results}
-    combined = {aid: combined_scores(formal[aid], r["overall_percent"], (r.get("legal_inputs") or {}).get("in_field_percent"),
+    agg = discipline_subagg(d)
+    combined = {aid: combined_scores(formal[aid], subarea_criterion(r, agg), (r.get("legal_inputs") or {}).get("in_field_percent"),
                                      weights)["combined"] or 0 for aid, r in results.items()}
     top = set(sorted(combined, key=lambda a: -combined[a])[: max(0, settings.review_top_n)])
     picked: dict[str, list[str]] = {}
@@ -375,6 +377,32 @@ def normalize_weights(w: dict) -> dict:
 def discipline_weights(d: dict) -> dict:
     """The discipline's stored balance (the triangle control), or the .env defaults."""
     return normalize_weights(d["weights"]) if d.get("weights") else default_weights()
+
+
+def default_subagg() -> dict:
+    return {"peak_k": max(1, settings.subarea_peak_k), "peak_share": settings.subarea_peak_share}
+
+
+def discipline_subagg(d: dict) -> dict:
+    """How the subarea scores become the subarea criterion, for this discipline (or the .env default)."""
+    a = d.get("subagg") or {}
+    return {"peak_k": max(1, int(a.get("peak_k", settings.subarea_peak_k))),
+            "peak_share": min(1.0, max(0.0, float(a.get("peak_share", settings.subarea_peak_share))))}
+
+
+def subarea_criterion(result: dict, agg: dict | None = None) -> float | None:
+    """peak_share × mean of the best peak_k subarea scores + (1 - peak_share) × the weighted mean (overall_percent)."""
+    if not result or result.get("overall_percent") is None:
+        return None
+    agg = agg or default_subagg()
+    vals = sorted((s["combined_score"] for s in result.get("subareas") or []), reverse=True)
+    if not vals or agg["peak_share"] <= 0:
+        return result["overall_percent"]
+    # At most all but one subarea count as "best" (else it is just an unweighted mean), and peaks can only
+    # raise the criterion, never pull it below the weighted mean.
+    top = vals[: min(agg["peak_k"], max(1, len(vals) - 1))]
+    blend = agg["peak_share"] * sum(top) / len(top) + (1 - agg["peak_share"]) * result["overall_percent"]
+    return round(max(blend, result["overall_percent"]), 1)
 
 
 def combined_scores(formal: dict | None, subareas: float | None, articles: float | None, weights: dict | None = None) -> dict:
@@ -713,6 +741,7 @@ def run_report(run_id: int) -> dict:
     disc = db.get_discipline(run["discipline_id"])
     kinds = db.elector_types(run["discipline_id"]) if disc else {}
     weights = discipline_weights(disc) if disc else None
+    agg = discipline_subagg(disc) if disc else None
     for r in ranking:
         r["name"] = names.get(r["author_id"], r["author_id"])
         r["elector_type"] = kinds.get(r["author_id"])
@@ -720,7 +749,8 @@ def run_report(run_id: int) -> dict:
         if r["status"] == "done" and disc:
             res = r["result"]
             fm = r["legal"]["formal"] if r["legal"] else formal_match(disc, db.get_apella_field(r["author_id"]), compute=False)
-            r["scores"] = combined_scores(fm, res["overall_percent"], (res.get("legal_inputs") or {}).get("in_field_percent"), weights)
+            r["scores"] = combined_scores(fm, subarea_criterion(res, agg), (res.get("legal_inputs") or {}).get("in_field_percent"), weights)
+            r["scores"]["subareas_mean"] = res["overall_percent"]
     ranking.sort(key=lambda r: (r.get("scores") is None, -((r.get("scores") or {}).get("combined") or 0)))
     pending = [{"author_id": a, "name": names[a]} for a in run["author_ids"] if a not in done]
 
@@ -868,6 +898,7 @@ def export_run_xlsx(run_id: int) -> tuple[bytes, str]:
     rep = run_report(run_id)
     d = get_discipline(rep["discipline_id"])
     w = discipline_weights(d)
+    agg = discipline_subagg(d)
     experts = {e["author_id"] for e in db.list_experts(d["id"])}
     day = lambda t: dt.datetime.fromtimestamp(t).strftime("%Y-%m-%d") if t else ""
     wb = Workbook()
@@ -875,7 +906,9 @@ def export_run_xlsx(run_id: int) -> tuple[bytes, str]:
     ws.title = "Ranking"
     ws.append([f"{d['title']}: ranking of {dt.datetime.fromtimestamp(rep['created_at']).strftime('%Y-%m-%d %H:%M')}"])
     ws.append([f"Combined = {round(100 * w['formal'])}% formal title + {round(100 * w['subareas'])}% subarea analysis + "
-               f"{round(100 * w['articles'])}% article share (missing criteria left out)"])
+               f"{round(100 * w['articles'])}% article share (missing criteria left out). Subarea analysis = "
+               f"{round(100 * agg['peak_share'])}% mean of the best {agg['peak_k']} subareas + "
+               f"{100 - round(100 * agg['peak_share'])}% weighted mean of all"])
     ws.append([])
     head = ["#", "Researcher", "Institution", "ORCID", "OpenAlex ID", "APELLA subject", "Internal/External", "Expert",
             "Combined", "Formal title", "Subarea analysis", "Article share", "Formal title reason",

@@ -243,6 +243,7 @@ async function showDiscipline(id, runId) {
   const sl = scr.shortlist ? scr.shortlist.author_ids.filter(a => state.pool.some(p => p.id === a)) : null;
   const poolTooBig = !sl && state.pool.length > scr.required_above;
   state.weights = { ...d.weights_effective }; state.weightsDefault = d.weights_default;
+  state.subagg = { ...d.subagg_effective }; state.subaggDefault = d.subagg_default;
   const subareas = d.decomposition_current && d.decomposition ? d.decomposition.subareas : null;
   $("main").innerHTML = `
     <section>
@@ -304,7 +305,11 @@ async function showDiscipline(id, runId) {
           <div class="meta">Drag the point toward a corner to give that criterion more weight; the three weights always add up to 100%. The formal title (APELLA subject) is the primary legal criterion.</div>
           <div id="wNums" style="margin:6px 0"></div>
           <div class="row wtyped">${["formal", "subareas", "articles"].map(k => `<label class="meta">${TRI_LABEL[k]} <input type="number" min="0" max="100" step="1" data-w="${k}" style="width:58px"> %</label>`).join("")}</div>
-          <div class="row"><button class="btn sec small" id="wReset">Reset to default</button><span class="meta" id="wSaved"></span></div></div>
+          <div class="row"><button class="btn sec small" id="wReset">Reset to default</button><span class="meta" id="wSaved"></span></div>
+          <div style="margin-top:10px"><b>Subarea analysis</b> <span class="meta">— so that a few very strong subareas count more than a plain average:</span>
+            <div class="row wtyped"><label class="meta"><input type="number" min="0" max="100" step="5" id="aggShare" style="width:58px"> % from the mean of the best</label>
+              <label class="meta"><input type="number" min="1" max="10" step="1" id="aggK" style="width:48px"> subareas,</label><span class="meta" id="aggRest"></span>
+              <button class="btn sec small" id="aggReset">Default</button><span class="meta" id="aggSaved"></span></div></div></div>
       </div>
       ${listControls("rank", "By score", true, true, true)}
       <div id="runBody"></div>
@@ -357,7 +362,7 @@ async function showDiscipline(id, runId) {
   $("discBtn").onclick = discover;
   $("docxBtn").onclick = () => { window.location.href = `/api/disciplines/${d.id}/experts/export.docx`; };
   state.run = null; state.experts = {};
-  drawTriangle();
+  drawTriangle(); drawSubagg();
   const first = runId || d.runs[0]?.id;
   if (first) await loadRun(first);
   loadExperts();
@@ -532,7 +537,7 @@ async function loadRun(runId, wasRunning = false) {
   const opt = $("runPick").selectedOptions[0];
   if (opt) opt.textContent = opt.textContent.replace(/· (queued|running|analyzing discipline)/, "· " + r.status);
   state.run = r; state.running = running;
-  if (state.weights) for (const x of r.ranking) if (x.scores) x.scores.combined = combine(x.scores, state.weights);
+  if (state.weights) rescoreAll();
   renderListing();
   if (running) state.pollTimer = setTimeout(() => loadRun(runId, r.status !== "done"), 2500);
 }
@@ -652,6 +657,34 @@ function drawTriangle() {
     if (state.canEdit) { try { await api(`/api/disciplines/${state.disc.id}/weights`, { method: "PUT" }); $("wSaved").textContent = "Default restored"; } catch (e) { $("wSaved").textContent = e.message; } }
   };
 }
+function subCriterion(res, agg) {
+  const vals = (res.subareas || []).map(s => s.combined_score).sort((a, b) => b - a);
+  if (!vals.length || !(agg.peak_share > 0)) return res.overall_percent;
+  const top = vals.slice(0, Math.min(agg.peak_k, Math.max(1, vals.length - 1))), tm = top.reduce((a, v) => a + v, 0) / top.length;
+  return Math.round(10 * Math.max(res.overall_percent, agg.peak_share * tm + (1 - agg.peak_share) * res.overall_percent)) / 10;
+}
+function rescoreAll() {
+  for (const x of state.run?.ranking || []) if (x.scores) { x.scores.subareas = subCriterion(x.result, state.subagg); x.scores.combined = combine(x.scores, state.weights); }
+}
+function drawSubagg() {
+  if (!$("aggK")) return;
+  const a = state.subagg;
+  if (document.activeElement !== $("aggShare")) $("aggShare").value = Math.round(100 * a.peak_share);
+  if (document.activeElement !== $("aggK")) $("aggK").value = a.peak_k;
+  $("aggRest").textContent = `${100 - Math.round(100 * a.peak_share)}% from the weighted mean of all subareas`;
+  $("aggReset").disabled = a.peak_k === state.subaggDefault.peak_k && Math.abs(a.peak_share - state.subaggDefault.peak_share) < 0.005;
+  const save = async (body) => {
+    state.subagg = body ? { peak_k: body.peak_k, peak_share: body.peak_share } : { ...state.subaggDefault };
+    rescoreAll(); drawSubagg(); renderListing();
+    if (!state.canEdit) { $("aggSaved").textContent = "Not saved: sign in to store it"; return; }
+    try { await api(`/api/disciplines/${state.disc.id}/subarea_aggregation`, { method: "PUT", ...(body ? { json: body } : {}) }); $("aggSaved").textContent = "Saved"; }
+    catch (e) { $("aggSaved").textContent = e.message; }
+  };
+  const read = () => ({ peak_k: Math.max(1, Math.min(10, Math.round(+$("aggK").value || 1))), peak_share: Math.max(0, Math.min(100, +$("aggShare").value || 0)) / 100 });
+  $("aggShare").onchange = () => save(read());
+  $("aggK").onchange = () => save(read());
+  $("aggReset").onclick = () => save(null);
+}
 function setWeights(w) {
   state.weights = w;
   for (const x of state.run?.ranking || []) if (x.scores) x.scores.combined = combine(x.scores, w);
@@ -687,6 +720,13 @@ function scoreCell(sc, fallback) {
     ${sc.formal_missing ? `<div class="meta" title="No APELLA subject entered: the combined score uses the other two criteria">no APELLA subject</div>` : ""}`;
 }
 
+function subFormula(res) {
+  const a = state.subagg; if (!a || !(a.peak_share > 0)) return "";
+  const all = (res.subareas || []).map(s => s.combined_score).sort((p, q) => q - p);
+  const top = all.slice(0, Math.min(a.peak_k, Math.max(1, all.length - 1)));
+  return ` <span class="meta">(= ${Math.round(100 * a.peak_share)}% × best ${top.length}: ${top.map(v => Math.round(v)).join(", ")} + ${100 - Math.round(100 * a.peak_share)}% × weighted mean ${res.overall_percent})</span>`;
+}
+
 function rankRow(x, i, canBase, cut) {
   const res = x.result, a = res.author, p = state.pool.find(q => q.id === x.author_id) || {}, ex = (state.experts || {})[x.author_id];
   const badge = x.is_baseline ? `<span class="badge base">Baseline</span>` : x.above_baseline ? `<span class="badge above">≥ baseline</span>` : "";
@@ -700,7 +740,7 @@ function rankRow(x, i, canBase, cut) {
       <td><div class="minibars">${top.map(s => `<div><div class="lbl"><span>${esc(s.name)}</span><span>${s.combined_score}</span></div><div class="bar" style="margin:0"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div></div>`).join("")}</div></td>
     </tr>${rel}
     <tr class="detail" data-id="${esc(x.author_id)}" ${state.open.has(x.author_id) ? "" : "hidden"}><td></td><td colspan="3">
-      ${x.scores ? `<div class="legal"><b>Scores:</b> combined ${x.scores.combined}% = formal title ${x.scores.formal ?? "–"}${x.scores.formal_reason ? ` <span class="meta">(${esc(x.scores.formal_reason)})</span>` : ""} · subarea analysis ${x.scores.subareas} · article share ${x.scores.articles ?? "–"}</div>` : ""}
+      ${x.scores ? `<div class="legal"><b>Scores:</b> combined ${x.scores.combined}% = formal title ${x.scores.formal ?? "–"}${x.scores.formal_reason ? ` <span class="meta">(${esc(x.scores.formal_reason)})</span>` : ""} · subarea analysis ${x.scores.subareas}${subFormula(res)} · article share ${x.scores.articles ?? "–"}</div>` : ""}
       <p style="margin:0 0 6px">${esc(res.overall_justification)}</p>
       ${res.review ? `<div class="meta" style="margin-bottom:6px"><b>Second check</b> (${esc((res.review.reasons || []).join("; "))}): ${esc(res.review.note)} First-pass subarea score ${res.review.first_pass.overall_percent}%, now ${res.overall_percent}%.</div>` : ""}
       ${res.review_error ? `<div class="meta" style="margin-bottom:6px">Second check failed (${esc(res.review_error)}); the first-pass scoring stands.</div>` : ""}
