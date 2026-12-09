@@ -17,6 +17,7 @@ browser ──HTTPS──> Caddy (ports 80/443, certificate) ──> uvicorn 127
 ```
 
 You need:
+
 - a server with Ubuntu, a sudo user, and ports 80 and 443 open;
 - a domain or subdomain (e.g. `matcher.example.org`) whose DNS A record points at the server's IP.
   Caddy needs it to obtain a free HTTPS certificate. Without a domain, see "No domain" at the end.
@@ -190,20 +191,27 @@ Two ways. **Recommended: Claude Code on the server with Remote Control.**
 and your PC does not need to stay on.
 
 1. SSH into the server as your sudo user.
+
 2. Install Claude Code (current instructions: https://code.claude.com/docs/en/setup), e.g.
    `curl -fsSL https://claude.ai/install.sh | bash`.
+
 3. Run `claude` once and sign in with your Claude account (it shows a link to open in your browser).
+
 4. Start a session that stays up after you disconnect:
+
    ```bash
    sudo apt install -y tmux
    tmux new -s claude
    mkdir -p ~/setup && cd ~/setup
    claude remote-control
    ```
+
    Detach with Ctrl-B then D. The server now appears as one of your devices in the Claude app, and
    you can ask Claude in the project to deploy there.
+
 5. Claude needs `sudo` for steps 1, 4, 5 and the cron file. Either type the sudo password when
    asked, or allow it for the duration of the setup only.
+
 6. When the setup is done, stop the session (`tmux attach -t claude`, then Ctrl-C) so Claude has no
    standing access to the server.
 
