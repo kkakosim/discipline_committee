@@ -226,6 +226,39 @@ def _match_all(import_id: int) -> None:
         db.update_import(import_id, status="failed", error=str(e))
 
 
+def search_person(q: str, institution: str = "") -> dict:
+    """Single-researcher search with the import's matching: Greek names get Latin spelling variants
+    (Claude, cheap model, plus ELOT 743), the optional institution is used for scoring, and the best
+    candidate is marked Suggested under the same rule as the import. ORCID iDs and OpenAlex IDs are
+    looked up directly."""
+    q, institution = q.strip(), institution.strip()
+    if openalex.ORCID_RE.search(q) or openalex.OPENALEX_AUTHOR_RE.search(q):
+        cands = openalex.search_authors(q)
+        for c in cands:
+            c.update(match_score=1.0, institution_match="none", suggested=True)
+            try:
+                c["top_works"] = openalex.top_works(c["id"])
+            except openalex.OpenAlexError:
+                c["top_works"] = []
+        return {"variants": [], "institution_en": "", "candidates": cands}
+    names, inst_en = [], institution if not is_greek(institution) else ""
+    if is_greek(q) or is_greek(institution):
+        try:
+            s = llm.latin_spellings([{"row_no": 1, "full_name": q, "surname": "", "first_name": "",
+                                      "department": "", "institution": institution}]).get(1)
+        except llm.LLMError:
+            s = None
+        if s:
+            names = clean_spellings(list(s.latin_names))
+            inst_en = s.institution_en or inst_en
+    words = q.split()
+    base = " ".join(elot(w) for w in words) if is_greek(q) else " ".join(w if not w.isupper() else w.title() for w in words)
+    for v in (base, " ".join(base.split()[::-1])):   # the register order is often surname first
+        if v and norm(v) not in {norm(n) for n in names}:
+            names.append(v)
+    return {"variants": names, "institution_en": inst_en, "candidates": find_candidates(names, inst_en, institution)}
+
+
 def manual_search(import_id: int, row_no: int, q: str) -> list[dict]:
     imp = db.get_import(import_id)
     row = next((r for r in imp["rows"] if r["row_no"] == row_no), None) if imp else None

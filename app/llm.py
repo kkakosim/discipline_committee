@@ -67,6 +67,10 @@ def _parse(task: str, system: str, user: str, schema: type[BaseModel], effort: s
         raise LLMError("Claude's answer was cut off or did not match the expected format; try again") from e
     except anthropic.AuthenticationError as e:
         raise LLMError("Claude API credentials missing or invalid: set ANTHROPIC_API_KEY in .env") from e
+    except TypeError as e:
+        if "authentication" not in str(e).lower():
+            raise
+        raise LLMError("Claude API credentials missing: set ANTHROPIC_API_KEY in .env") from e
     except anthropic.RateLimitError as e:
         raise LLMError("Claude API rate limit reached; try again shortly") from e
     except anthropic.APIStatusError as e:
@@ -286,7 +290,7 @@ class Spellings(BaseModel):
 
 SPELLING_SYSTEM = """You help match researchers listed in a Greek university register to their records in OpenAlex,
 an English-language bibliographic database. For each row (surname, first name, department, institution, possibly in
-Greek and in capitals) return:
+Greek and in capitals; or a full_name typed by a user in either order, with surname and first_name empty) return:
 - latin_names: 2-5 likely spellings of the full name as it would appear on English-language papers, most likely
   first, in "First Last" order. Include the ELOT 743 transliteration, common informal variants (e.g. Σπυρίδων ->
   Spyros, Ιωάννης -> Yannis/John, Δημήτριος -> Dimitris/Demetrios, Χρήστος -> Christos/Chris), and spelling variants

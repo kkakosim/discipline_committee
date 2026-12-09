@@ -396,7 +396,7 @@ async function showPool() {
     <section>
       <h2>Researcher pool</h2>
       <p class="meta">Researchers you add here are available for ranking against any discipline. Their papers are fetched from OpenAlex once and refreshed when older than the cache limit.</p>
-      <div class="row"><input class="grow" type="text" id="q" placeholder="Name, ORCID iD (0000-0002-...) or OpenAlex ID (A123...)"><button class="btn" id="searchBtn">Search</button></div>
+      <div class="row"><input class="grow" type="text" id="q" placeholder="Name in Greek or English, ORCID iD (0000-0002-...) or OpenAlex ID (A123...)"><input type="text" id="qInst" style="width:260px" placeholder="Institution (optional), e.g. ΕΜΠ"><button class="btn" id="searchBtn">Search</button></div>
       <div class="meta" style="margin-top:4px">Names can match several people: check institution, topics and ORCID before adding.</div>
       <div class="err" id="sErr"></div>
       <div id="sRes"></div>
@@ -436,18 +436,25 @@ async function showPool() {
     $("sErr").textContent = ""; $("sRes").innerHTML = ""; const q = $("q").value.trim(); if (!q) return;
     $("searchBtn").disabled = true;
     try {
-      const { results } = await api("/api/authors/search?q=" + encodeURIComponent(q));
-      $("sRes").innerHTML = results.length ? `<table style="margin-top:10px"><tbody>${results.map(a => `
-        <tr><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${a.works_count} works · ${a.cited_by_count} citations</div><div class="meta">${esc(a.top_topics.join(", "))}</div></td>
+      $("sRes").innerHTML = `<div class="meta" style="margin-top:8px">Searching${/[\u0370-\u03ff]/.test(q + $("qInst").value) ? " (trying English spellings of the Greek name)" : ""}…</div>`;
+      const { results, variants, institution_en } = await api("/api/authors/search?q=" + encodeURIComponent(q) + "&institution=" + encodeURIComponent($("qInst").value.trim()));
+      const head = (variants && variants.length) ? `<div class="meta" style="margin-top:8px">Searched: ${esc(variants.join(", "))}${institution_en ? " · institution: " + esc(institution_en) : ""}</div>` : "";
+      $("sRes").innerHTML = results.length ? head + `<table style="margin-top:10px"><tbody>${results.map(a => `
+        <tr><td><b>${esc(a.name)}</b> ${a.suggested ? `<span class="badge above">Suggested</span>` : ""} ${a.match_score != null && !a.suggested ? `<span class="score">match ${Math.round(a.match_score * 100)}%</span>` : ""}
+          <div class="meta">${esc(a.institutions.join("; ") || (a.past_institutions || []).slice(0, 2).join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${a.works_count} works · ${a.cited_by_count} citations</div>
+          ${a.institution_match === "past" ? `<div class="meta warn">The institution you gave matches only a past affiliation (${esc((a.past_institutions || []).slice(0, 3).join("; "))}). Check it is the same person.</div>` : ""}
+          <div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
+          ${(a.top_works || []).map(w => `<div class="meta">• ${esc(w.title)} (${esc(w.year)})</div>`).join("")}</td>
           <td style="width:90px">${a.in_pool ? `<span class="meta">In pool</span>` : `<button class="btn sec small" data-add="${esc(a.id)}">Add</button>`}</td></tr>`).join("")}</tbody></table>`
-        : `<div class="empty">No matching researchers found.</div>`;
+        : head + `<div class="empty">No matching researchers found.</div>`;
       bindAddButtons($("sRes"), refreshPoolTable);
     } catch (e) { $("sErr").textContent = e.message; }
     finally { $("searchBtn").disabled = false; }
   };
-  const refreshPoolTable = async () => { const q = $("q").value, res = $("sRes").innerHTML; await showPool(); $("q").value = q; $("sRes").innerHTML = res; bindAddButtons($("sRes"), refreshPoolTable); };
+  const refreshPoolTable = async () => { const q = $("q").value, qi = $("qInst").value, res = $("sRes").innerHTML; await showPool(); $("q").value = q; $("qInst").value = qi; $("sRes").innerHTML = res; bindAddButtons($("sRes"), refreshPoolTable); };
   $("searchBtn").onclick = search;
   $("q").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
+  $("qInst").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
   document.querySelectorAll("button[data-apsave]").forEach(b => b.onclick = async () => {
     const id = b.dataset.apsave, v = document.querySelector(`input[data-apella="${CSS.escape(id)}"]`).value;
     try { await api(`/api/authors/${id}/apella`, { method: "PUT", json: { apella_field: v } }); b.textContent = "Saved"; setTimeout(() => b.textContent = "Save", 1500); }

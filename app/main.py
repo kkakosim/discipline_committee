@@ -248,11 +248,14 @@ def delete_import(import_id: int):
 # ---- researchers ----
 
 @app.get("/api/authors/search")
-def search_authors(q: str):
+def search_authors(q: str, institution: str = ""):
+    """Name (Greek or Latin, either order), ORCID iD or OpenAlex ID; optional institution narrows the ranking."""
     if len(q.strip()) < 3:
         raise HTTPException(400, "Enter at least 3 characters")
     pool = set(db.pool_ids())
-    return {"results": [{**a, "in_pool": a["id"] in pool} for a in _guard(openalex.search_authors, q)]}
+    res = _guard(importer.search_person, q, institution)
+    res["results"] = [{**a, "in_pool": a["id"] in pool} for a in res.pop("candidates")]
+    return res
 
 
 @app.get("/api/pool")

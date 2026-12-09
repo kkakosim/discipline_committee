@@ -145,7 +145,7 @@ All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex o
 | `POST /api/disciplines/{id}/runs` | `{author_ids?: ["A..."], force_refresh?: bool}` | `{run_id}`. Empty or missing `author_ids` means the whole pool. |
 | `GET /api/runs/{run_id}` | | Status, `total`, `done`, `ranking` (sorted by overall %, errors last), `pending`, `baseline` (or null). With a baseline, ranking entries carry `is_baseline`, `above_baseline`, and when written `baseline_justification` or `baseline_error`. |
 | `POST /api/runs/{run_id}/baseline` | `{author_id: "A..." \| null}` | Sets the baseline (starts writing justifications in the background) or clears it with `null`. 404 if the run is unfinished or the researcher has no score in it. |
-| `GET /api/authors/search?q=` | name, ORCID iD or OpenAlex ID (min 3 chars) | Up to 10 candidates with `in_pool`. |
+| `GET /api/authors/search?q=&institution=` | name in Greek or Latin script (either order), ORCID iD or OpenAlex ID (min 3 chars); optional institution | `{variants, institution_en, results}`: up to 5 candidates scored like the import (§7.8.1), with `match_score`, `institution_match`, `suggested`, `top_works`, `in_pool`. |
 | `GET /api/pool` | | Pool members with `cached_papers`, `works_fetched_at`. |
 | `POST /api/pool` | `{author_id: "A..."}` | Fetches profile and papers, adds to pool. |
 | `DELETE /api/pool/{author_id}` | | Removes from pool (cached papers stay). |
@@ -328,6 +328,19 @@ included, in the order they were marked.
 
 Import state lives in `imports` and `import_rows`; a restart marks unfinished matching or adding as
 interrupted.
+
+#### 7.8.1 Single-researcher search (`importer.search_person`)
+
+The "Add researchers" search box uses the same matching as the import, for one person:
+- ORCID iDs and OpenAlex IDs are looked up directly and returned as the single, suggested candidate.
+- If the name or the institution contains Greek letters, `llm.latin_spellings` (cheap model) is
+  called with one row whose `full_name` is the typed text, giving Latin spellings and the
+  institution's English name. Latin-script input skips Claude entirely.
+- The ELOT 743 transliteration (or the typed Latin name) is added in both word orders, because
+  Greek registers often put the surname first. Spellings pass through `clean_spellings`.
+- `find_candidates` then searches OpenAlex with up to 4 variants, scores, attaches top works and
+  applies the same Suggested rule. Without an institution, nothing is auto-suggested.
+- If Claude is unavailable, the search still runs on the deterministic transliteration.
 
 ### 7.9 Discovery (`openalex.discover_authors`, `service.discover`)
 

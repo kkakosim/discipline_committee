@@ -44,7 +44,7 @@ def fake_claude(requests_seen):
         content = body["messages"][0]["content"]
         if content.startswith("<rows>"):
             rows = json.loads(content.split("<rows>\n", 1)[1].rsplit("\n</rows>", 1)[0])
-            out = {"rows": [{"row_no": r["row_no"], "latin_names": ["Spyros Pandis", "Spyridon Pandis"] if r["surname"] == "ΠΑΝΔΗΣ" else [f"{r['first_name'].title()} {r['surname'].title()}"],
+            out = {"rows": [{"row_no": r["row_no"], "latin_names": ["Spyros Pandis", "Spyridon Pandis", "Spyros Pandisи"] if r["surname"] == "ΠΑΝΔΗΣ" or "Πανδής" in r.get("full_name", "") else [f"{r['first_name'].title()} {r['surname'].title()}"],
                              "institution_en": "University of Patras" if r["institution"] == "ΠΑΝΕΠΙΣΤΗΜΙΟ ΠΑΤΡΩΝ" else r["institution"],
                              "department_en": ""} for r in rows]}
         elif "<papers>" in content:
@@ -352,3 +352,37 @@ def test_spelling_cleanup_and_past_affiliation():
             "past_institutions": ["University of Thessaly"], "works_count": 19}
     cur, past = importer.institution_scores(cand, "University of Thessaly", "ΠΑΝΕΠΙΣΤΗΜΙΟ ΘΕΣΣΑΛΙΑΣ")
     assert cur < 0.8 and past == 1.0
+
+
+def test_single_search_greek_name(env, monkeypatch):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    people = {
+        "A10": {"id": "A10", "name": "Spyros N. Pandis", "orcid": None, "works_count": 400, "cited_by_count": 50000,
+                "institutions": ["University of Patras"], "past_institutions": [], "top_topics": ["Aerosols"], "alternative_names": []},
+        "A11": {"id": "A11", "name": "Spyros Pandis", "orcid": None, "works_count": 3, "cited_by_count": 4,
+                "institutions": ["Some Hospital"], "past_institutions": [], "top_topics": ["Medicine"], "alternative_names": []},
+    }
+    queries = []
+    def search(q, limit=10):
+        queries.append(q)
+        if q.startswith("A10"):
+            return [people["A10"]]
+        return [p for p in people.values() if q.lower().split()[-1] in p["name"].lower() or q.lower().split()[0] in p["name"].lower()]
+    monkeypatch.setattr(openalex, "search_authors", search)
+    monkeypatch.setattr(openalex, "top_works", lambda aid, n=2: [{"title": "Top paper", "year": 2020, "cited_by_count": 9}])
+
+    r = c.get("/api/authors/search", params={"q": "Σπυρίδων Πανδής", "institution": "ΠΑΝΕΠΙΣΤΗΜΙΟ ΠΑΤΡΩΝ"}).json()
+    assert r["variants"][:2] == ["Spyros Pandis", "Spyridon Pandis"] and not any("и" in v for v in r["variants"])
+    assert r["institution_en"] == "University of Patras"
+    assert r["results"][0]["id"] == "A10" and r["results"][0]["suggested"] and r["results"][0]["top_works"]
+    assert all(not any("\u0370" <= ch <= "\u03ff" for ch in q) for q in queries)   # OpenAlex only sees Latin spellings
+
+    # Latin name, no institution: no LLM call, candidates listed but nothing suggested
+    n = len(seen)
+    r = c.get("/api/authors/search", params={"q": "Pandis Spyros"}).json()
+    assert len(seen) == n and {a["id"] for a in r["results"]} == {"A10", "A11"} and not any(a.get("suggested") for a in r["results"])
+    # ID lookup goes straight through
+    r = c.get("/api/authors/search", params={"q": "A10"}).json()
+    assert [a["id"] for a in r["results"]] == ["A10"]
