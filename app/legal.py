@@ -50,7 +50,8 @@ IDENTITY_BASIS = {"literal": "the same wording", "translation": "the same title 
 
 def determine(elector_type: str | None, apella: str | None, discipline_title: str,
               in_field_publications: int | None, in_field_percent: float | None,
-              same_scientific_field: bool | None, identity_basis: str | None = None) -> dict:
+              same_scientific_field: bool | None, identity_basis: str | None = None,
+              same_field_basis: str | None = None, same_field_note: str | None = None) -> dict:
     """The legal path, with the facts behind it. Counts come from the paper classification.
     identity_basis: why the subject counts as identical under the discipline's identity rule ("literal",
     "translation" or "near"), or None; when not given, only literal identity counts."""
@@ -75,7 +76,10 @@ def determine(elector_type: str | None, apella: str | None, discipline_title: st
         reason = f"Internal: the APELLA subject is not identical, but {pct}% of the work is in the subject (50% needed)."
         short = None
     elif path == "external_field":
-        reason = (f"External: the APELLA subject is not identical, but it is in the same scientific field and "
+        how = {"parent": "the APELLA subject is a broader subject that contains the discipline, so it is in the same scientific field",
+               "manual": "the committee set it to the same scientific field" + (f" ({same_field_note})" if same_field_note else ""),
+               "work": "the work was judged to be in the same scientific field"}.get(same_field_basis, "it is in the same scientific field")
+        reason = (f"External: the APELLA subject is not identical, but {how}, and "
                   f"{n} papers are in the subject (at least {settings.extensive_min_papers} needed).")
         short = None
     elif path == "not_met" and elector_type == "internal":
@@ -85,7 +89,9 @@ def determine(elector_type: str | None, apella: str | None, discipline_title: st
     elif path == "not_met":
         fails = []
         if not same_scientific_field:
-            fails.append("the subject was not judged to be in the same scientific field" if same_scientific_field is False
+            fails.append(("the committee set it to not the same scientific field" + (f" ({same_field_note})" if same_field_note else ""))
+                         if same_field_basis == "manual" else
+                         "the subject was not judged to be in the same scientific field" if same_scientific_field is False
                          else "the same-field question was not judged")
         if not extensive:
             fails.append(f"only {n} papers are in the subject (at least {settings.extensive_min_papers} needed)")
@@ -102,5 +108,5 @@ def determine(elector_type: str | None, apella: str | None, discipline_title: st
         "in_field_publications": in_field_publications, "in_field_percent": in_field_percent,
         "share_basis": settings.legal_share_basis,
         "extensive_record": extensive, "extensive_min_papers": settings.extensive_min_papers,
-        "same_scientific_field": same_scientific_field,
+        "same_scientific_field": same_scientific_field, "same_field_basis": same_field_basis, "same_field_note": same_field_note,
     }

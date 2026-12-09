@@ -409,6 +409,8 @@ def formal_match(d: dict, apella: str | None, compute: bool = True) -> dict | No
     hit = db.get_formal_match(d["id"], key, norm)
     if hit and compute and hit["same_title"] is None and hit["score"] >= NEAR_IDENTITY_MIN:
         hit["same_title"] = check_same_title(d, apella, key, norm)
+    if hit and compute and hit["parent"] is None and hit["score"] < settings.formal_same_field:
+        hit["parent"] = check_parent(d, apella, key, norm)
     if hit or not compute:
         return {**hit, "identity": False} if hit else None
     subs = [{"name": x["name"], "description": x.get("description", "")}
@@ -419,7 +421,61 @@ def formal_match(d: dict, apella: str | None, compute: bool = True) -> dict | No
     same = check_same_title(d, apella, key, norm) if score >= NEAR_IDENTITY_MIN else False
     if same is False and score < NEAR_IDENTITY_MIN:
         db.set_formal_same_title(d["id"], key, norm, False)
-    return {"score": score, "reason": m.reason, "identity": False, "same_title": same}
+    parent = check_parent(d, apella, key, norm) if score < settings.formal_same_field else None
+    return {"score": score, "reason": m.reason, "identity": False, "same_title": same, "parent": parent}
+
+
+def check_parent(d: dict, apella: str, key: str, norm: str) -> bool | None:
+    """Is the subject a broader one that contains the discipline (e.g. "Chemical Engineering")? Such a subject counts as
+    the same scientific field for external electors (Kosta, 2026-12-09). Asked only below the same-field score."""
+    try:
+        r = llm.parent_subject(d["title"], d["description"], apella)
+    except llm.LLMError:
+        return None
+    db.set_formal_parent(d["id"], key, norm, r.contains_discipline)
+    return r.contains_discipline
+
+
+_parent_pending: set = set()
+
+
+def backfill_parent_checks(d: dict, apellas: list[str]) -> None:
+    """Ask the broader-subject question for cached formal matches made before it existed (in the background)."""
+    todo = []
+    key = formal_text_key(d)
+    for a in dict.fromkeys(x for x in apellas if x):
+        tag = (d["id"], key, legal.norm_subject(a))
+        if tag not in _parent_pending:
+            _parent_pending.add(tag)
+            todo.append((a, tag))
+
+    def run():
+        for a, tag in todo:
+            try:
+                fm = db.get_formal_match(d["id"], key, tag[2])
+                if fm and fm["parent"] is None and fm["score"] < settings.formal_same_field:
+                    check_parent(d, a, key, tag[2])
+            finally:
+                _parent_pending.discard(tag)
+    if todo:
+        _executor.submit(run)
+
+
+def same_field_for(d: dict, aid: str, fm: dict | None, fallback: bool | None,
+                   overrides: dict | None = None) -> tuple[bool | None, str, str | None]:
+    """Same scientific field for the legal test: (value, basis, note). The committee's override wins; then the formal
+    match (score >= FORMAL_SAME_FIELD, or a broader subject that contains the discipline); without an APELLA subject,
+    the judge's reading of the work."""
+    ov = (overrides if overrides is not None else db.same_field_overrides(d["id"])).get(aid)
+    if ov:
+        return ov["value"], "manual", ov["note"]
+    if fm:
+        if fm["score"] >= settings.formal_same_field:
+            return True, "formal", None
+        if fm.get("parent"):
+            return True, "parent", None
+        return False, "formal", None
+    return fallback, "work", None
 
 
 NEAR_IDENTITY_MIN = 85   # formal score of "the same subject in other words"
@@ -961,12 +1017,13 @@ def run_report(run_id: int) -> dict:
     ranking = sorted(run["results"], key=lambda r: (r["overall_percent"] is None, -(r["overall_percent"] or 0)))
     disc = db.get_discipline(run["discipline_id"])
     kinds = db.elector_types(run["discipline_id"]) if disc else {}
+    overrides = db.same_field_overrides(run["discipline_id"]) if disc else {}
     weights = discipline_weights(disc) if disc else None
     agg = discipline_subagg(disc) if disc else None
     for r in ranking:
         r["name"] = names.get(r["author_id"], r["author_id"])
         r["elector_type"] = kinds.get(r["author_id"])
-        r["legal"] = legal_for(r, disc, kinds) if disc else None
+        r["legal"] = legal_for(r, disc, kinds, overrides) if disc else None
         if r["status"] == "done" and disc:
             res = r["result"]
             fm = r["legal"]["formal"] if r["legal"] else formal_match(disc, db.get_apella_field(r["author_id"]), compute=False)
@@ -994,12 +1051,18 @@ def run_report(run_id: int) -> dict:
                 r["baseline_error"] = notes[r["author_id"]]["error"]
         baseline = {"author_id": bid, "name": base_row["name"], "overall_percent": threshold,
                     "status": run.get("baseline_status"), "error": run.get("baseline_error")}
+    if disc:
+        missing = [r["legal"]["apella_field"] for r in ranking if r.get("legal") and r["legal"].get("formal")
+                   and r["legal"]["formal"].get("parent") is None and not r["legal"]["formal"].get("identity")
+                   and r["legal"]["formal"]["score"] < settings.formal_same_field]
+        if missing:
+            backfill_parent_checks(disc, missing)
     return {**{k: run[k] for k in ("id", "discipline_id", "discipline_key", "status", "error", "created_at", "finished_at")},
             "total": len(run["author_ids"]), "done": len(done), "ranking": ranking, "pending": pending,
             "baseline": baseline}
 
 
-def legal_for(result: dict, d: dict, kinds: dict[str, str] | None = None) -> dict | None:
+def legal_for(result: dict, d: dict, kinds: dict[str, str] | None = None, overrides: dict | None = None) -> dict | None:
     """Legal path for a scored researcher, using their current APELLA subject, their elector type in this
     discipline and the cached formal-subject match (which decides "same scientific field" when there is one)."""
     li = (result.get("result") or {}).get("legal_inputs")
@@ -1009,9 +1072,9 @@ def legal_for(result: dict, d: dict, kinds: dict[str, str] | None = None) -> dic
     apella = db.get_apella_field(aid)
     kind = (kinds if kinds is not None else {aid: db.get_elector_type(d["id"], aid)}).get(aid)
     fm = formal_match(d, apella, compute=False)
-    same_field = fm["score"] >= settings.formal_same_field if fm else li["same_scientific_field"]
+    same_field, basis, note = same_field_for(d, aid, fm, li["same_scientific_field"], overrides)
     out = legal.determine(kind, apella, d["title"], li["in_field_publications"], li["in_field_percent"], same_field,
-                          identity_basis(d, apella, fm))
+                          identity_basis(d, apella, fm), basis, note)
     out["formal"] = fm
     out["core_publications"], out["adjacent_publications"] = li.get("core_publications"), li.get("adjacent_publications")
     out["same_field_reason"] = fm["reason"] if fm else li.get("same_field_reason")

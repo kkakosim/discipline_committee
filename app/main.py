@@ -494,6 +494,21 @@ class ElectorTypeIn(BaseModel):
     elector_type: str | None = Field(default=None, pattern="^(internal|external)?$")
 
 
+class SameFieldIn(BaseModel):
+    value: bool | None = None          # None: no override (the formal match decides)
+    note: str = Field(default="", max_length=1000)
+
+
+@app.put("/api/disciplines/{did}/authors/{author_id}/same_field")
+def set_same_field(did: int, author_id: str, body: SameFieldIn):
+    """The committee's own answer to "same scientific field" for this researcher, with a note kept on record."""
+    _guard(service.get_discipline, did)
+    if body.value is not None and not body.note.strip():
+        raise HTTPException(422, "Write a short justification for the override")
+    db.set_same_field_override(did, author_id, body.value, body.note if body.value is not None else None)
+    return {"ok": True}
+
+
 @app.put("/api/disciplines/{did}/authors/{author_id}/elector_type")
 def set_elector_type(did: int, author_id: str, body: ElectorTypeIn):
     """Internal or external is a property of the researcher within one discipline."""

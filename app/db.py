@@ -185,6 +185,12 @@ def connect():
             f_cols = {r[1] for r in conn.execute("PRAGMA table_info(formal_matches)")}
             if "same_title" not in f_cols:  # 1: the subject is the title itself (e.g. translated); NULL: not checked
                 conn.execute("ALTER TABLE formal_matches ADD COLUMN same_title INTEGER")
+            if "parent" not in f_cols:  # 1: a broader subject that contains the discipline; NULL: not checked
+                conn.execute("ALTER TABLE formal_matches ADD COLUMN parent INTEGER")
+            m_cols = {r[1] for r in conn.execute("PRAGMA table_info(discipline_members)")}
+            for col in ("same_field_override INTEGER", "same_field_note TEXT"):
+                if col.split()[0] not in m_cols:
+                    conn.execute(f"ALTER TABLE discipline_members ADD COLUMN {col}")
             e_cols = {r[1] for r in conn.execute("PRAGMA table_info(discipline_experts)")}
             if "inputs_key" not in e_cols:  # what the Greek text was written from; differs -> outdated
                 conn.execute("ALTER TABLE discipline_experts ADD COLUMN inputs_key TEXT")
@@ -273,9 +279,31 @@ def elector_types(did: int) -> dict[str, str]:
 
 def get_formal_match(did: int, text_key: str, apella_norm: str) -> dict | None:
     with connect() as c:
-        row = c.execute("SELECT score, reason, same_title FROM formal_matches WHERE discipline_id = ? AND text_key = ? AND apella_norm = ?",
-                        (did, text_key, apella_norm)).fetchone()
-    return {"score": row[0], "reason": row[1], "same_title": None if row[2] is None else bool(row[2])} if row else None
+        row = c.execute("SELECT score, reason, same_title, parent FROM formal_matches WHERE discipline_id = ? AND text_key = ? "
+                        "AND apella_norm = ?", (did, text_key, apella_norm)).fetchone()
+    b = lambda v: None if v is None else bool(v)
+    return {"score": row[0], "reason": row[1], "same_title": b(row[2]), "parent": b(row[3])} if row else None
+
+
+def set_formal_parent(did: int, text_key: str, apella_norm: str, parent: bool, reason: str | None = None) -> None:
+    with connect() as c:
+        c.execute("UPDATE formal_matches SET parent = ?, reason = COALESCE(?, reason) WHERE discipline_id = ? AND text_key = ? "
+                  "AND apella_norm = ?", (int(parent), reason, did, text_key, apella_norm))
+
+
+def set_same_field_override(did: int, author_id: str, value: bool | None, note: str | None) -> None:
+    with connect() as c:
+        c.execute("INSERT INTO discipline_members (discipline_id, author_id, same_field_override, same_field_note) VALUES (?, ?, ?, ?) "
+                  "ON CONFLICT (discipline_id, author_id) DO UPDATE SET same_field_override = excluded.same_field_override, "
+                  "same_field_note = excluded.same_field_note",
+                  (did, author_id, None if value is None else int(value), (note or "").strip() or None))
+
+
+def same_field_overrides(did: int) -> dict[str, dict]:
+    with connect() as c:
+        return {r[0]: {"value": bool(r[1]), "note": r[2]} for r in c.execute(
+            "SELECT author_id, same_field_override, same_field_note FROM discipline_members "
+            "WHERE discipline_id = ? AND same_field_override IS NOT NULL", (did,))}
 
 
 def save_formal_match(did: int, text_key: str, apella_norm: str, score: int, reason: str,

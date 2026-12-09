@@ -165,16 +165,32 @@ function legalBadge(l) {
   const cls = l.qualifies ? "above" : l.path === "type_missing" ? "unk" : "no";
   return `<span class="badge ${cls}" title="${esc(l.reason || l.label)}">${esc(l.short ? "Same subject " + l.short : LEGAL_SHORT[l.path])}</span>`;
 }
-function legalDetail(l) {
+function legalDetail(l, aid) {
   if (!l) return "";
+  const sfBasis = { formal: "from the APELLA subject's match to the discipline", parent: "the APELLA subject is a broader subject that contains the discipline",
+    manual: "set by the committee", work: "judged from the work (no APELLA subject)" }[l.same_field_basis] || "";
+  const ov = l.same_field_basis === "manual" ? (l.same_scientific_field ? "yes" : "no") : "";
+  const override = aid ? `<div class="row ed" style="margin-top:4px" onclick="event.stopPropagation()"><span class="meta">Committee override of “same scientific field”:</span>
+      <select data-sfv="${esc(aid)}"><option value="" ${ov ? "" : "selected"}>automatic</option><option value="yes" ${ov === "yes" ? "selected" : ""}>yes, same field</option><option value="no" ${ov === "no" ? "selected" : ""}>no, not same field</option></select>
+      <input data-sfn="${esc(aid)}" placeholder="Justification (kept on record)" value="${esc(l.same_field_basis === "manual" ? l.same_field_note || "" : "")}" style="min-width:260px">
+      <button class="btn sec small" data-sfsave="${esc(aid)}">Save</button><span class="err" data-sferr="${esc(aid)}"></span></div>` : "";
   const yes = v => v === true ? "yes" : v === false ? "no" : "not judged";
   return `<div class="legal"><b>Legal criteria:</b> ${esc(l.label)} <span class="meta">(${esc(l.label_el)})</span>${l.reason ? `<div><b>Why:</b> ${esc(l.reason)}</div>` : ""}<ul>
     <li>Elector type: ${esc(l.elector_type === "internal" ? "internal (member of the department)" : l.elector_type === "external" ? "external" : "not set")}</li>
     <li>APELLA subject: ${l.apella_field ? "«" + esc(l.apella_field) + "»" + (l.literal_identity ? `, counts as identical to the discipline (${esc({ literal: "same wording", translation: "same title, translated", near: "near-identical wording" }[l.identity_basis] || "same wording")})` : ", does not count as identical to the discipline") : "not entered"}</li>
     <li>Papers counted in the discipline: ${l.in_field_publications} (${l.in_field_percent}% of the papers checked)${l.core_publications != null ? ` · ${l.core_publications} core, ${l.adjacent_publications} adjacent; counting ${l.share_basis === "broad" ? "core + adjacent" : "core only"}` : ""}${l.extensive_record ? "" : ` · fewer than ${l.extensive_min_papers}, so not an extensive record`}</li>
-    <li>Same scientific field: ${yes(l.same_scientific_field)}${l.same_field_reason ? " · " + esc(l.same_field_reason) : ""}</li>
+    <li>Same scientific field: ${yes(l.same_scientific_field)}${sfBasis ? ` <span class="meta">(${esc(sfBasis)}${l.same_field_note ? ": " + esc(l.same_field_note) : ""})</span>` : ""}${l.same_field_reason ? " · " + esc(l.same_field_reason) : ""}${override}</li>
     ${l.stale ? `<li class="warn">The APELLA subject changed after this assessment: re-score or regenerate to update the same-field judgment.</li>` : ""}</ul></div>`;
 }
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest && ev.target.closest("[data-sfsave]"); if (!b) return;
+  ev.stopPropagation();
+  const aid = b.dataset.sfsave, v = document.querySelector(`[data-sfv="${aid}"]`).value, note = document.querySelector(`[data-sfn="${aid}"]`).value;
+  try {
+    await api(`/api/disciplines/${state.disc.id}/authors/${aid}/same_field`, { method: "PUT", json: { value: v === "" ? null : v === "yes", note } });
+    rerender();
+  } catch (e) { document.querySelector(`[data-sferr="${aid}"]`).textContent = e.message; }
+}, true);
 function electorSelect(id, value) {
   return `<select class="etype ro" style="margin-left:6px" onclick="event.stopPropagation()" data-etype="${esc(id)}" title="Internal: member of the department; external: from another institution or department">
     <option value="" ${value ? "" : "selected"}>Internal / External?</option><option value="internal" ${value === "internal" ? "selected" : ""}>Internal</option><option value="external" ${value === "external" ? "selected" : ""}>External</option></select>`;
@@ -444,7 +460,7 @@ function expertPanel(e) {
     ${e.status === "pending" ? `<div class="meta">The Greek text is not written yet: use <b>Generate texts</b> above (one run for all new experts).</div>` : ""}
     ${e.outdated ? `<div class="meta warn">Written before the APELLA subject, type or discipline text changed${e.edited ? "; edited by hand, so Generate texts keeps it: use Regenerate to replace it" : ""}.</div>` : ""}
     ${e.status === "error" ? `<div class="err">${esc(e.error)}</div>` : ""}
-    ${e.status === "done" ? `${legalDetail(e.legal)}
+    ${e.status === "done" ? `${legalDetail(e.legal, e.author_id)}
       <textarea class="ro" data-text>${esc(e.justification)}</textarea>
       <div class="row" style="margin-top:6px"><button class="btn small ed" data-act="save">Save text</button>${e.edited ? `<span class="meta">Edited by hand</span>` : ""}</div>
       <div style="margin-top:8px"><b>Ενδεικτικές δημοσιεύσεις:</b><ul class="ev">${e.indicative.map(r => `<li>${r.doi ? `<a href="${esc(r.doi)}" target="_blank" rel="noopener">${esc(r.reference)}</a>` : esc(r.reference)}</li>`).join("")}</ul></div>` : ""}
@@ -912,7 +928,7 @@ function rankRow(x, i, canBase, cut) {
       <p style="margin:0 0 6px">${esc(res.overall_justification)}</p>
       ${res.review ? `<div class="meta" style="margin-bottom:6px"><b>Second check</b> (${esc((res.review.reasons || []).join("; "))}): ${esc(res.review.note)} First-pass subarea score ${res.review.first_pass.overall_percent}%, now ${res.overall_percent}%.</div>` : ""}
       ${res.review_error ? `<div class="meta" style="margin-bottom:6px">Second check failed (${esc(res.review_error)}); the first-pass scoring stands.</div>` : ""}
-      ${legalDetail(x.legal)}
+      ${legalDetail(x.legal, x.author_id)}
 
       ${res.subareas.map(s => `<div class="sa"><div class="spread"><b>${esc(s.name)}</b><span><b>${s.combined_score}%</b> <span class="meta">Claude ${s.ai_score} · similarity ${s.similarity_score} · weight ${Math.round(s.weight * 100)}%</span></span></div>
         <div>${esc(s.justification)}</div>

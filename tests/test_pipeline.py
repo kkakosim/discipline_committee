@@ -37,6 +37,7 @@ JUDGE = {"subareas": [
 calls_by_kind = {"decompose": 0, "judge": 0}
 FORMAL = [{"relation": "same_field", "core_coverage": 42}]
 TITLE_SAME = [False]
+PARENT = [False]
 REVIEW_SCORE = [None]  # None: the review confirms the judge's scores
 BASELINE_TEXT = ["Strong, sustained work on robot learning that meets the level the committee requires."]
 
@@ -51,6 +52,9 @@ def fake_claude(requests_seen):
             out = {"rows": [{"row_no": r["row_no"], "latin_names": ["Spyros Pandis", "Spyridon Pandis", "Spyros Pandisи"] if r["surname"] == "ΠΑΝΔΗΣ" or "Πανδής" in r.get("full_name", "") else [f"{r['first_name'].title()} {r['surname'].title()}"],
                              "institution_en": "University of Patras" if r["institution"] == "ΠΑΝΕΠΙΣΤΗΜΙΟ ΠΑΤΡΩΝ" else r["institution"],
                              "department_en": ""} for r in rows]}
+        elif "<parent_candidate>" in content:
+            out = {"contains_discipline": PARENT[0], "reason": "Checked parent."}
+            calls_by_kind["parent"] = calls_by_kind.get("parent", 0) + 1
         elif "<this_subarea>" in content:
             out = {"name": "Grasping", "description": "Robotic grasping and in-hand manipulation.", "keywords": ["grasp", "gripper", "dexterous manipulation"]}
         elif content.startswith("<discipline_title>") and "<formal_subject>" not in content and "<subareas>" in content:
@@ -959,3 +963,32 @@ def test_subarea_helpers(env):
     chk = c.post(f"/api/disciplines/{d['id']}/subareas/check", json={"subareas": [{"name": "Grasping"}, {"name": "Manipulation"}]}).json()
     assert [(o["first"], o["second"]) for o in chk["overlaps"]] == [("Grasping", "Manipulation")]   # unknown names dropped
     assert chk["missing"][0]["topic"] == "Perception"
+
+
+def test_parent_subject_and_override_for_externals(env):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    FORMAL[0] = {"relation": "same_branch", "core_coverage": 20}
+    PARENT[0] = True
+    try:
+        d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+        c.post("/api/pool", json={"author_id": "A1"})
+        c.put("/api/authors/A1/apella", json={"apella_field": "Computer Science"})
+        c.put(f"/api/disciplines/{d['id']}/authors/A1/elector_type", json={"elector_type": "external"})
+        run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+        lg = c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["legal"]
+        assert lg["formal"]["score"] < 60 and lg["formal"]["parent"] is True
+        assert lg["same_scientific_field"] is True and lg["same_field_basis"] == "parent"
+        assert lg["path"] == ("external_field" if lg["extensive_record"] else "not_met")
+        # The committee overrides it, with a justification on record.
+        assert c.put(f"/api/disciplines/{d['id']}/authors/A1/same_field", json={"value": False}).status_code == 422
+        c.put(f"/api/disciplines/{d['id']}/authors/A1/same_field", json={"value": False, "note": "Works on theory only."})
+        lg = c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["legal"]
+        assert lg["same_scientific_field"] is False and lg["same_field_basis"] == "manual" and lg["path"] == "not_met"
+        assert "Works on theory only." in lg["reason"]
+        c.put(f"/api/disciplines/{d['id']}/authors/A1/same_field", json={"value": None})
+        assert c.get(f"/api/runs/{run['id']}").json()["ranking"][0]["legal"]["same_field_basis"] == "parent"
+    finally:
+        FORMAL[0] = {"relation": "same_field", "core_coverage": 42}
+        PARENT[0] = False

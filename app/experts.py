@@ -93,16 +93,16 @@ def generate(did: int, author_id: str) -> None:
         apella, kind = db.get_apella_field(author_id), db.get_elector_type(did, author_id)
         fm = service.formal_match_safe(d, apella)
         # Path before the writer's same-field judgment, which counts when there is no formal-subject match.
+        sf, basis, note = service.same_field_for(d, author_id, fm, True)
         pre = legal.determine(kind, apella, d["title"], stats["in_field_publications"], stats["in_field_percent"],
-                              fm["score"] >= service.settings.formal_same_field if fm else True,
-                              service.identity_basis(d, apella, fm))
+                              sf, service.identity_basis(d, apella, fm), basis, note)
         path = "external_candidate" if pre["path"] == "external_field" else pre["path"]
         legal_in = {"path": path, "elector_type": kind or None, "literal_identity": pre["literal_identity"],
                     "extensive_record": pre["extensive_record"], "in_field_percent": stats["in_field_percent"],
                     "formal_subject_match": fm}
         text = llm.greek_expert_justification(d["title"], summary["summary_bullets"], researcher,
                                               apella, prompt_stats, papers, legal_in)
-        stats["same_scientific_field"] = (fm["score"] >= service.settings.formal_same_field) if fm else text.same_scientific_field
+        stats["same_scientific_field"] = sf if basis != "work" else text.same_scientific_field
         stats["apella_used"] = apella or None
         by_id = {w["id"]: w for w in inside}
         picked = [by_id[i] for i in text.indicative_work_ids if i in by_id][:5]
@@ -131,9 +131,9 @@ def legal_for(e: dict, d: dict) -> dict | None:
     if not st:
         return None
     fm = service.formal_match(d, e.get("apella_field"), compute=False)
-    same = fm["score"] >= service.settings.formal_same_field if fm else st.get("same_scientific_field")
+    same, basis, note = service.same_field_for(d, e["author_id"], fm, st.get("same_scientific_field"))
     out = legal.determine(e.get("elector_type"), e.get("apella_field"), d["title"], st["in_field_publications"],
-                          st["in_field_percent"], same, service.identity_basis(d, e.get("apella_field"), fm))
+                          st["in_field_percent"], same, service.identity_basis(d, e.get("apella_field"), fm), basis, note)
     out["formal"] = fm
     out["core_publications"], out["adjacent_publications"] = st.get("core_publications"), st.get("adjacent_publications")
     out["stale"] = "apella_used" in st and (e.get("apella_field") or None) != st["apella_used"]
