@@ -309,8 +309,11 @@ included, in the order they were marked.
    per name (ELOT 743, informal forms such as Σπυρίδων → Spyros, b/v, ch/h variants), plus English
    institution and department names. The deterministic ELOT 743 transliteration (`elot`) is always
    added, and is the only variant if Claude is unavailable. `clean_spellings` drops variants with
-   non-Latin letters (Haiku occasionally mixes in Cyrillic) and case/accent duplicates.
-3. **Candidates** (`find_candidates`): OpenAlex author search for up to 4 variants, merged, scored
+   non-Latin letters (Haiku occasionally mixes in Cyrillic), case/accent duplicates, and genitive
+   surnames (-ou) when the nominative (-os) is also present.
+3. **Candidates** (`find_candidates`): OpenAlex author search for up to 4 variants (variants that
+   differ only in word order count once), plus the surname alone (25 results) when an institution
+   is known, so a profile under an unexpected first name (George for Γεώργιος) is still found. Merged, scored
    `0.55 × name + 0.35 × institution + 0.10 × activity` where name compares surname and first name
    (initials allowed) with the candidate's display and alternative names, institution compares the
    register institution (English and original) with current and past OpenAlex affiliations, and
@@ -318,6 +321,9 @@ included, in the order they were marked.
    **Suggested** if its score is at least 0.75, 0.1 above the next, and the register institution
    matches a *current* affiliation. Each candidate carries `institution_match` (`current`, `past`,
    `none`); a past-only match is shown in the UI as a warning to check it is the same person.
+   When there is no institution at all, the best candidate is Suggested only if it is clearly
+   dominant: score at least 0.6, at least 20 works, and at least 5 times the works of every other
+   candidate (the others are then usually tiny duplicate profiles).
 4. **Review** (UI): per row, choose a candidate, "Not in this list", or a manual search.
    "Select all suggested" fills in suggestions for untouched rows. Nothing is written to the pool
    before **Add selected**.
@@ -339,7 +345,7 @@ The "Add researchers" search box uses the same matching as the import, for one p
 - The ELOT 743 transliteration (or the typed Latin name) is added in both word orders, because
   Greek registers often put the surname first. Spellings pass through `clean_spellings`.
 - `find_candidates` then searches OpenAlex with up to 4 variants, scores, attaches top works and
-  applies the same Suggested rule. Without an institution, nothing is auto-suggested.
+  applies the same Suggested rules (including the "clearly dominant" rule when no institution is given).
 - If Claude is unavailable, the search still runs on the deterministic transliteration.
 
 ### 7.9 Discovery (`openalex.discover_authors`, `service.discover`)

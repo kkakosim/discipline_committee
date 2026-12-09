@@ -379,10 +379,21 @@ def test_single_search_greek_name(env, monkeypatch):
     assert r["results"][0]["id"] == "A10" and r["results"][0]["suggested"] and r["results"][0]["top_works"]
     assert all(not any("\u0370" <= ch <= "\u03ff" for ch in q) for q in queries)   # OpenAlex only sees Latin spellings
 
-    # Latin name, no institution: no LLM call, candidates listed but nothing suggested
+    # Latin name, no institution: no LLM call; the dominant profile (400 works vs 3) is still suggested
     n = len(seen)
     r = c.get("/api/authors/search", params={"q": "Pandis Spyros"}).json()
-    assert len(seen) == n and {a["id"] for a in r["results"]} == {"A10", "A11"} and not any(a.get("suggested") for a in r["results"])
+    assert len(seen) == n and {a["id"] for a in r["results"]} == {"A10", "A11"}
+    assert [a["id"] for a in r["results"] if a.get("suggested")] == ["A10"]
+    # ... but not when the profiles are comparable
+    people["A11"]["works_count"] = 150
+    r = c.get("/api/authors/search", params={"q": "Pandis Spyros"}).json()
+    assert not any(a.get("suggested") for a in r["results"])
+    # With an institution, the surname alone is also searched, so "George" is found for "Georgios"
+    people["A30"] = {"id": "A30", "name": "George Kokkoris", "orcid": None, "works_count": 111, "cited_by_count": 900,
+                     "institutions": ["National Technical University of Athens"], "past_institutions": [], "top_topics": ["Plasma"], "alternative_names": []}
+    queries.clear()
+    r = c.get("/api/authors/search", params={"q": "Georgios Kokkoris", "institution": "National Technical University of Athens"}).json()
+    assert "Kokkoris" in queries and r["results"][0]["id"] == "A30"
     # ID lookup goes straight through
     r = c.get("/api/authors/search", params={"q": "A10"}).json()
     assert [a["id"] for a in r["results"]] == ["A10"]

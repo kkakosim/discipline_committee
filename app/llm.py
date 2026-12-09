@@ -293,7 +293,8 @@ an English-language bibliographic database. For each row (surname, first name, d
 Greek and in capitals; or a full_name typed by a user in either order, with surname and first_name empty) return:
 - latin_names: 2-5 likely spellings of the full name as it would appear on English-language papers, most likely
   first, in "First Last" order. Include the ELOT 743 transliteration, common informal variants (e.g. Σπυρίδων ->
-  Spyros, Ιωάννης -> Yannis/John, Δημήτριος -> Dimitris/Demetrios, Χρήστος -> Christos/Chris), and spelling variants
+  Spyros, Ιωάννης -> Yannis/John, Δημήτριος -> Dimitris/Demetrios, Χρήστος -> Christos/Chris), the English equivalent where one is common (Γεώργιος -> George, Μιχαήλ ->
+  Michael, Αλέξανδρος -> Alexander), and spelling variants
   (b/v, ch/h/kh, ou/u, i/y). If the name is already in Latin script, return it in normal capitalisation first.
   Use the nominative case only (Karapantsios, never Karapantsiou), Latin letters only, and no repeated spellings.
 - institution_en: the institution's usual English name (e.g. ΑΠΘ -> Aristotle University of Thessaloniki, ΕΜΠ ->

@@ -119,7 +119,9 @@ def clean_spellings(names: list[str]) -> list[str]:
         if k not in keys:
             keys.add(k)
             out.append(n)
-    return out
+    # Drop genitive surnames (Karapantsiou) when the nominative (Karapantsios) is also present.
+    lasts = {norm(n).split()[-1] for n in out}
+    return [n for n in out if not (norm(n).split()[-1].endswith("OU") and norm(n).split()[-1][:-2] + "OS" in lasts)]
 
 
 def _inst_match(target: str, insts: list[str]) -> float:
@@ -159,10 +161,22 @@ def score_candidate(cand: dict, names: list[str], institution_en: str, instituti
 
 
 def find_candidates(names: list[str], institution_en: str, institution_raw: str) -> list[dict]:
+    """Search OpenAlex with up to 4 distinct spellings (word order ignored, since OpenAlex search is not
+    order-sensitive), plus the surname alone when an institution is known, so that profiles under an
+    unexpected first name (George for Γεώργιος) are still found and ranked by institution."""
+    queries, keys = [], set()
+    for n in names:
+        k = frozenset(norm(n).split())
+        if k and k not in keys:
+            keys.add(k)
+            queries.append((n, 8))
+    queries = queries[:4]
+    if (institution_en or institution_raw) and names and len(norm(names[0]).split()) > 1:
+        queries.append((names[0].split()[-1], 25))
     seen: dict[str, dict] = {}
-    for q in names[:4]:
+    for q, limit in queries:
         try:
-            for c in openalex.search_authors(q, limit=8):
+            for c in openalex.search_authors(q, limit=limit):
                 seen.setdefault(c["id"], c)
         except openalex.OpenAlexError:
             continue
@@ -181,6 +195,12 @@ def find_candidates(names: list[str], institution_en: str, institution_raw: str)
     # a namesake or an old record), the score is high and the runner-up is clearly behind.
     if out and out[0]["match_score"] >= 0.75 and out[0]["institution_match"] == "current" and (len(out) == 1 or out[0]["match_score"] - out[1]["match_score"] >= 0.1):
         out[0]["suggested"] = True
+    # Without any institution to check, suggest only a clearly dominant profile: a good name match with
+    # at least 20 works and five times the works of every other candidate (duplicates are usually tiny).
+    elif out and not (institution_en or institution_raw) and out[0]["match_score"] >= 0.6:
+        top, rest = out[0].get("works_count") or 0, [c.get("works_count") or 0 for c in out[1:]]
+        if top >= 20 and all(top >= 5 * w for w in rest):
+            out[0]["suggested"] = True
     return out
 
 
