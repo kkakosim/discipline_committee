@@ -43,25 +43,46 @@ one Claude call per ranking; each discipline edit costs one more.
 
 Requires Python 3.10+.
 
+### Windows (PowerShell)
+
+```powershell
+cd E:\github\discipline_committee          # your clone
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+# if PowerShell refuses to run the script, once:
+#   Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+pip install -r requirements.txt
+Copy-Item .env.example .env
+notepad .env                                  # set ANTHROPIC_API_KEY (and the other keys you use)
+uvicorn app.main:app --port 8010
+```
+
+Open http://127.0.0.1:8010. Next time you only need the `cd`, `Activate.ps1` and `uvicorn` lines.
+To update: `git pull`, then `pip install -r requirements.txt` again if it changed.
+
+### Linux / macOS (bash)
+
 ```bash
-python -m venv .venv
-source .venv/bin/activate            # Windows: .venv\Scripts\activate
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 # optional, better similarity (downloads ~100 MB of PyTorch + model):
 # pip install -r requirements-embeddings.txt
-cp .env.example .env                  # Windows: copy .env.example .env
+cp .env.example .env
 # edit .env and set ANTHROPIC_API_KEY (get one at https://console.anthropic.com)
-uvicorn app.main:app --reload
+uvicorn app.main:app --port 8010
 ```
 
-Open http://127.0.0.1:8000 (use `--port 8010` if 8000 is taken).
+Open http://127.0.0.1:8010 (any free port works).
+
+To run it on a server for other people, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
 An OpenAlex key is optional; a free one (https://openalex.org) raises the daily budget tenfold.
 
 ## Tests
 
 ```bash
-pip install -r requirements-dev.txt
+pip install -r requirements-dev.txt          # same on Windows, inside the activated venv
 python -m pytest -q
 ```
 

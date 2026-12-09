@@ -431,8 +431,8 @@ papers_considered}`, `cache {source, fetched_at}`.
     unusual spellings may need a manual search. ORCID's public search could be added as a second
     source. Match-score weights and the 0.75 suggestion threshold are first guesses.
 
-## 11. Deployment notes (Ubuntu, not done yet)
+## 11. Deployment
 
-Suggested shape: clone the repo, create a venv, install `requirements.txt`, put `.env` on the
-server only, run `uvicorn app.main:app --host 127.0.0.1 --port 8010 --workers 1` under a systemd
-service, and put nginx (with HTTPS and authentication) in front. Back up `data/cache.sqlite3`.
+See [DEPLOYMENT.md](DEPLOYMENT.md): Ubuntu, systemd service on 127.0.0.1:8010 with one worker,
+Caddy in front for HTTPS and a password, `.env` readable only by the service user, nightly
+SQLite backups. Not deployed yet.
