@@ -69,23 +69,30 @@
   .score { font-size:12px; font-weight:600; color:var(--muted); }
   .stickybar { position:sticky; top:0; background:#fff; z-index:2; padding:10px 0; border-bottom:1px solid var(--line); margin-bottom:8px; }
   select { font:inherit; padding:4px 6px; border-radius:6px; border:1px solid var(--line); }
+  body.readonly .ed { display:none !important; }
+  body.readonly .ro { pointer-events:none; opacity:.6; }
+  footer { text-align:center; font-size:12px; color:#777; padding:18px 0 22px; } footer a { color:inherit; }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.35); display:flex; align-items:center; justify-content:center; z-index:50; }
+  .modal > div { background:#fff; border-radius:10px; padding:20px 22px; width:320px; box-shadow:0 10px 30px rgba(0,0,0,.2); }
+  .modal input { width:100%; box-sizing:border-box; padding:8px; margin:10px 0; font:inherit; }
 </style>
 </head>
 <body>
 <header>
   <h1>Researcher-to-discipline matcher</h1>
-  <span class="meta" id="statusLine"></span>
+  <div class="row"><span class="meta" id="statusLine"></span><button class="btn sec small" id="authBtn" hidden></button></div>
 </header>
 <div class="layout">
   <nav>
     <h3>Disciplines</h3>
     <div id="discList"></div>
-    <button class="navitem" id="newDiscBtn">+ New discipline</button>
+    <button class="navitem ed" id="newDiscBtn">+ New discipline</button>
     <h3>Researchers</h3>
     <button class="navitem" id="poolNav">Researcher pool</button>
   </nav>
   <main id="main"></main>
 </div>
+<footer>© Konstantinos E Kakosimos · <a href="https://kkakosim.github.io" target="_blank" rel="noopener">kkakosim.github.io</a></footer>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -160,7 +167,7 @@ function legalDetail(l) {
     ${l.stale ? `<li class="warn">The APELLA subject changed after this assessment: re-score or regenerate to update the same-field judgment.</li>` : ""}</ul></div>`;
 }
 function electorSelect(id, value) {
-  return `<select class="etype" style="margin-left:6px" onclick="event.stopPropagation()" data-etype="${esc(id)}" title="Internal: member of the department; external: from another institution or department">
+  return `<select class="etype ro" style="margin-left:6px" onclick="event.stopPropagation()" data-etype="${esc(id)}" title="Internal: member of the department; external: from another institution or department">
     <option value="" ${value ? "" : "selected"}>Internal / External?</option><option value="internal" ${value === "internal" ? "selected" : ""}>Internal</option><option value="external" ${value === "external" ? "selected" : ""}>External</option></select>`;
 }
 function bindElectorSelects(root, after) {
@@ -176,7 +183,8 @@ function bindElectorSelects(root, after) {
 
 async function api(path, opts = {}) {
   if (opts.json !== undefined) { opts.body = JSON.stringify(opts.json); opts.headers = { "Content-Type": "application/json" }; delete opts.json; }
-  const r = await fetch(path, opts);
+  let r = await fetch(path, opts);
+  if (r.status === 401 && !opts._retried && path !== "/api/login" && await signIn()) { opts._retried = true; r = await fetch(path, opts); }
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : (body.detail ? JSON.stringify(body.detail) : r.statusText));
   return body;
@@ -232,18 +240,18 @@ async function showDiscipline(id, runId) {
     <section>
       <div class="spread">
         <div><h2>${esc(d.title)}</h2><div class="meta">Last edited ${fmtDate(d.updated_at)}</div></div>
-        <div class="row"><button class="btn sec small" id="editBtn">Edit</button><button class="btn danger small" id="delBtn">Delete</button></div>
+        <div class="row ed"><button class="btn sec small" id="editBtn">Edit</button><button class="btn danger small" id="delBtn">Delete</button></div>
       </div>
       <p class="desc">${esc(d.description)}</p>
       <div style="margin-top:12px">
         <div class="meta">Subareas used for scoring</div>
         <div class="chips" id="chips">${subareas ? subareas.map(s => `<span class="chip" title="${esc(s.description)}">${esc(s.name)} · ${Math.round(s.weight * 100)}%</span>`).join("")
-          : `<span class="meta">Not generated yet: they are created by Claude on the first ranking, or now:</span> <button class="btn sec small" id="analyzeBtn">Generate subareas</button>`}</div>
+          : `<span class="meta">Not generated yet: they are created by Claude on the first ranking, or now:</span> <button class="btn sec small ed" id="analyzeBtn">Generate subareas</button>`}</div>
         <div class="err" id="anErr"></div>
       </div>
     </section>
 
-    <section>
+    <section class="ed">
       <h4>Rank researchers against this discipline</h4>
       <div class="choice">
         <label><input type="radio" name="scope" value="all" checked> All researchers in the pool (${state.pool.length})</label>
@@ -261,7 +269,7 @@ async function showDiscipline(id, runId) {
 
     <section id="runSec" hidden>
       <div class="spread">
-        <div><h4 id="runTitle">Ranking</h4><div class="meta">Tick <b>Expert</b> on a researcher to mark them as a subject matter expert of this discipline; a Greek justification following the committee template is written for each, and shown when you open the researcher.</div></div>
+        <div><h4 id="runTitle">Ranking</h4><div class="meta ed">Tick <b>Expert</b> on a researcher to mark them as a subject matter expert of this discipline; a Greek justification following the committee template is written for each, and shown when you open the researcher.</div></div>
         <div class="row"><button class="btn sec small" id="docxBtn" style="white-space:nowrap" hidden>Download experts (Word)</button>
         <select id="runPick" ${d.runs.length ? "" : "hidden"}>${d.runs.map(r => `<option value="${r.id}">${fmtDate(r.created_at)} · ${r.total} researchers · ${esc(r.status)}${r.discipline_key && r.discipline_key !== d.key ? " · older text" : ""}</option>`).join("")}</select></div>
       </div>
@@ -270,7 +278,7 @@ async function showDiscipline(id, runId) {
     </section>
 
 
-    <section>
+    <section class="ed">
       <div class="spread">
         <div><h4>Find researchers</h4><div class="meta">Suggests OpenAlex authors with the most papers matching this discipline's subareas in recent years. Add the ones you want to the pool.</div></div>
         <div class="row"><select id="since"><option value="5">last 5 years</option><option value="10" selected>last 10 years</option><option value="20">last 20 years</option></select><button class="btn sec" id="discBtn">Find</button></div>
@@ -322,13 +330,13 @@ function expertPanel(e) {
   return `<div class="expert" data-aid="${esc(e.author_id)}">
     <div class="spread"><div><b>Subject matter expert</b> ${legalBadge(e.legal)}
         <div class="meta">${e.heading_name ? esc(e.heading_name) + (e.heading_institution ? " (" + esc(e.heading_institution) + ")" : "") + " · " : ""}${pctLine}</div></div>
-      <div class="row"><button class="btn sec small" data-act="regen" ${busy ? "disabled" : ""}>Regenerate</button></div></div>
-    <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" data-apella value="${esc(e.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small" data-act="apella">Save</button></div>
+      <div class="row"><button class="btn sec small ed" data-act="regen" ${busy ? "disabled" : ""}>Regenerate</button></div></div>
+    <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" class="ro" data-apella value="${esc(e.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small ed" data-act="apella">Save</button></div>
     ${busy ? `<div class="meta">Counting papers in the discipline and writing the Greek justification…</div>` : ""}
     ${e.status === "error" ? `<div class="err">${esc(e.error)}</div>` : ""}
     ${e.status === "done" ? `${legalDetail(e.legal)}
-      <textarea data-text>${esc(e.justification)}</textarea>
-      <div class="row" style="margin-top:6px"><button class="btn small" data-act="save">Save text</button>${e.edited ? `<span class="meta">Edited by hand</span>` : ""}</div>
+      <textarea class="ro" data-text>${esc(e.justification)}</textarea>
+      <div class="row" style="margin-top:6px"><button class="btn small ed" data-act="save">Save text</button>${e.edited ? `<span class="meta">Edited by hand</span>` : ""}</div>
       <div style="margin-top:8px"><b>Ενδεικτικές δημοσιεύσεις:</b><ul class="ev">${e.indicative.map(r => `<li>${r.doi ? `<a href="${esc(r.doi)}" target="_blank" rel="noopener">${esc(r.reference)}</a>` : esc(r.reference)}</li>`).join("")}</ul></div>` : ""}
   </div>`;
 }
@@ -340,7 +348,7 @@ function expertChip(e) {
 }
 
 function expertToggle(aid) {
-  return `<label class="xtoggle meta" onclick="event.stopPropagation()"><input type="checkbox" data-xtoggle="${esc(aid)}" ${state.experts[aid] ? "checked" : ""}> Expert</label>`;
+  return `<label class="xtoggle meta ro" onclick="event.stopPropagation()"><input type="checkbox" data-xtoggle="${esc(aid)}" ${state.experts[aid] ? "checked" : ""}> Expert</label>`;
 }
 
 // Marked experts that are not in the ranking shown (e.g. marked under another run).
@@ -417,8 +425,8 @@ function renderListing() {
     ${running && r.status !== "done" ? `<div class="meta">${esc(r.status === "analyzing discipline" ? "Breaking the discipline into subareas…" : `Scored ${r.done} of ${r.total} researchers…`)}</div><div class="progress"><div style="width:${pct}%"></div></div>` : ""}
     ${b ? `<div class="banner"><b>Baseline: ${esc(b.name)} (${b.overall_percent}%).</b> Researchers at or above this score get a justification of why they are equally or more relevant to the discipline; it does not mention the baseline.
         ${b.status === "running" ? " <i>Writing justifications…</i>" : ""}${b.status === "failed" ? ` <span class="err">Failed: ${esc(b.error)}</span>` : ""}${b.status === "interrupted" ? ` <span class="err">Interrupted by a restart: choose the baseline again to finish.</span>` : ""}
-        <button class="btn sec small" id="clearBase" style="margin-left:6px">Clear baseline</button></div>`
-      : (!running && ok.length > 1 ? `<div class="meta" style="margin-bottom:8px">Tip: open a researcher and choose <b>Use as baseline</b> to get relevance justifications for everyone who scores at or above them.</div>` : "")}
+        <button class="btn sec small ed" id="clearBase" style="margin-left:6px">Clear baseline</button></div>`
+      : (!running && ok.length > 1 ? `<div class="meta ed" style="margin-bottom:8px">Tip: open a researcher and choose <b>Use as baseline</b> to get relevance justifications for everyone who scores at or above them.</div>` : "")}
     ${r.status === "failed" ? `<div class="err">Run failed: ${esc(r.error)}</div>` : ""}
     ${r.status === "interrupted" ? `<div class="err">This run was interrupted by a server restart; ${r.total - r.done} researchers were not scored.</div>` : ""}
     ${ok.length || extra.length ? `<table>
@@ -472,7 +480,7 @@ function rankRow(x, i, canBase, cut) {
         <div>${esc(s.justification)}</div>
         ${s.evidence.length ? `<ul class="ev">${s.evidence.map(e => `<li>${e.doi ? `<a href="${esc(e.doi)}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)} (${esc(e.year)})</li>`).join("")}</ul>` : ""}</div>`).join("")}
       <div class="row" style="margin-top:8px">
-        ${canBase && !x.is_baseline ? `<button class="btn sec small" data-base="${esc(x.author_id)}">Use as baseline</button> <span class="meta">Everyone scoring ${res.overall_percent}% or more gets a relevance justification.</span>` : ""}
+        ${canBase && !x.is_baseline ? `<button class="btn sec small ed" data-base="${esc(x.author_id)}">Use as baseline</button> <span class="meta ed">Everyone scoring ${res.overall_percent}% or more gets a relevance justification.</span>` : ""}
       </div>
       <div class="meta" style="margin-top:6px">Score per subarea = ${Math.round(res.method.ai_weight * 100)}% Claude + ${Math.round((1 - res.method.ai_weight) * 100)}% text similarity (${esc(res.method.similarity_backend)}); overall weighted by subarea. Papers ${esc(res.cache?.source || "")} ${fmtDate(res.cache?.fetched_at)}.</div>
       ${ex ? `<div style="margin-top:10px">${expertPanel(ex)}</div>` : ""}
@@ -506,7 +514,7 @@ function alertInline(root, msg) { const d = document.createElement("div"); d.cla
 async function showPool() {
   stopPolling(); state.view = "pool"; await loadPool(); loadDisciplines();
   $("main").innerHTML = `
-    <section>
+    <section class="ed">
       <h2>Researcher pool</h2>
       <p class="meta">Researchers you add here are available for ranking against any discipline. Their papers are fetched from OpenAlex once and refreshed when older than the cache limit.</p>
       <div class="row"><input class="grow" type="text" id="q" placeholder="Name in Greek or English, ORCID iD (0000-0002-...) or OpenAlex ID (A123...)"><input type="text" id="qInst" style="width:260px" placeholder="Institution (optional), e.g. ΕΜΠ"><button class="btn" id="searchBtn">Search</button></div>
@@ -514,7 +522,7 @@ async function showPool() {
       <div class="err" id="sErr"></div>
       <div id="sRes"></div>
     </section>
-    <section>
+    <section class="ed">
       <h4>Import from Excel</h4>
       <p class="meta">Upload a register in the format of the external electors list (columns Επώνυμο, Όνομα, Τμήμα, Ίδρυμα, Βαθμίδα, Γνωστικό Αντικείμενο μέλους, …). For each row the tool suggests matching researchers from OpenAlex; you choose who to add.</p>
       <div class="row"><input type="file" id="xlsx" accept=".xlsx"><button class="btn" id="upBtn">Upload and match</button></div>
@@ -527,9 +535,9 @@ async function showPool() {
       ${state.pool.length ? `<table id="poolTable"><thead><tr><th>Researcher</th><th>Papers</th><th>Fetched</th><th></th></tr></thead><tbody>${state.pool.map((a, i) => `
         <tr ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.past_institutions || [], a.apella_field, a.register ? [a.register.institution, a.register.department, a.register.surname, a.register.first_name] : []], i, false, a.elector_type)}><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
           ${a.register ? `<div class="meta">Register: ${esc([a.register.rank, a.register.department, a.register.institution, a.register.apella_code ? "ΑΠΕΛΛΑ " + a.register.apella_code : ""].filter(Boolean).join(" · "))}</div>` : ""}
-          <div class="apella">${electorSelect(a.id, a.elector_type)}<span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" data-apella="${esc(a.id)}" value="${esc(a.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small" data-apsave="${esc(a.id)}">Save</button></div></td>
+          <div class="apella">${electorSelect(a.id, a.elector_type)}<span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" class="ro" data-apella="${esc(a.id)}" value="${esc(a.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small ed" data-apsave="${esc(a.id)}">Save</button></div></td>
           <td>${a.cached_papers}</td><td class="meta">${fmtDate(a.works_fetched_at)}</td>
-          <td><button class="btn danger small" data-rm="${esc(a.id)}">Remove</button></td></tr>`).join("")}</tbody></table>`
+          <td><button class="btn danger small ed" data-rm="${esc(a.id)}">Remove</button></td></tr>`).join("")}</tbody></table>`
         : `<div class="empty">No researchers yet. Search above, or open a discipline and use Find researchers.</div>`}
     </section>`;
   $("upBtn").onclick = async () => {
@@ -542,7 +550,7 @@ async function showPool() {
       showImport(body.import_id);
     } catch (e) { $("upErr").textContent = e.message; $("upBtn").disabled = false; $("upBtn").textContent = "Upload and match"; }
   };
-  api("/api/imports").then(({ results }) => {
+  if (state.canEdit) api("/api/imports").then(({ results }) => {
     $("impList").innerHTML = results.length ? `<div class="meta">Earlier imports:</div>` + results.map(i => `<div><a href="#" data-imp="${i.id}">${esc(i.filename)}</a> <span class="meta">· ${i.rows} rows · ${i.added} added · ${fmtDate(i.created_at)}</span></div>`).join("") : "";
     $("impList").querySelectorAll("a[data-imp]").forEach(a => a.onclick = (e) => { e.preventDefault(); showImport(+a.dataset.imp); });
   }).catch(() => {});
@@ -657,14 +665,46 @@ function importRow(r, ch) {
       <div class="row"><input type="text" class="grow" data-mq="${r.row_no}" placeholder="Search another name, ORCID or OpenAlex ID"><button class="btn sec small" data-msearch="${r.row_no}">Search</button></div>`}</td></tr>`;
 }
 
+// ---------- sign in (viewing is public; changes need the password when one is set) ----------
+async function refreshAuth() {
+  let s = {};
+  try { s = await (await fetch("/api/status")).json(); } catch (e) {}
+  state.canEdit = !!s.can_edit;
+  document.body.classList.toggle("readonly", !state.canEdit);
+  $("statusLine").textContent = state.canEdit && s.claude_key_configured === false ? "No ANTHROPIC_API_KEY set on the server: rankings will fail until it is added to .env" : "";
+  $("authBtn").hidden = !s.auth_required;
+  $("authBtn").textContent = state.canEdit ? "Sign out" : "Sign in to edit";
+  $("authBtn").onclick = async () => {
+    if (state.canEdit) { await fetch("/api/logout", { method: "POST" }); await refreshAuth(); }
+    else if (await signIn()) rerender();
+  };
+}
+function rerender() { if (state.view === "disc" && state.disc) showDiscipline(state.disc.id, state.run?.id); else if (state.view === "pool") showPool(); }
+function signIn() {
+  return new Promise(resolve => {
+    const m = document.createElement("div"); m.className = "modal";
+    m.innerHTML = `<div><b>Sign in to make changes</b><div class="meta">Viewing is open to everyone; adding or changing researchers and disciplines needs the password.</div>
+      <input type="password" id="pwIn" placeholder="Password" autocomplete="current-password"><div class="err" id="pwErr"></div>
+      <div class="row"><button class="btn" id="pwOk">Sign in</button><button class="btn sec" id="pwCancel">Cancel</button></div></div>`;
+    document.body.appendChild(m); $("pwIn").focus();
+    const close = ok => { m.remove(); resolve(ok); };
+    const go = async () => {
+      const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("pwIn").value }) });
+      if (r.ok) { await refreshAuth(); close(true); } else { const b = await r.json().catch(() => ({})); $("pwErr").textContent = b.detail || "Sign-in failed"; }
+    };
+    $("pwOk").onclick = go; $("pwIn").onkeydown = e => { if (e.key === "Enter") go(); if (e.key === "Escape") close(false); };
+    $("pwCancel").onclick = () => close(false);
+  });
+}
+
 // ---------- start ----------
 $("newDiscBtn").onclick = () => showDisciplineForm(null);
 $("poolNav").onclick = showPool;
 (async () => {
-  api("/api/status").then(s => { $("statusLine").textContent = s.claude_key_configured ? `Model ${s.model}` : "No ANTHROPIC_API_KEY set on the server: rankings will fail until it is added to .env"; }).catch(() => {});
+  await refreshAuth();
   await Promise.all([loadDisciplines(), loadPool()]);
   if (state.disciplines.length) showDiscipline(state.disciplines[0].id);
-  else if (!state.pool.length) showDisciplineForm(null);
+  else if (!state.pool.length && state.canEdit) showDisciplineForm(null);
   else showPool();
 })();
 </script>

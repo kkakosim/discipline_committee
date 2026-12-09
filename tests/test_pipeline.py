@@ -244,10 +244,12 @@ def test_subject_matter_experts(env):
             break
         time.sleep(0.02)
     assert e["status"] == "done", e
-    assert e["stats"]["in_field_publications"] == 1 and e["stats"]["in_field_percent"] == 50
+    # Default LEGAL_SHARE_BASIS=broad: the core paper (W1) and the adjacent one (W2) both count.
+    assert e["stats"]["core_publications"] == 1 and e["stats"]["adjacent_publications"] == 1
+    assert e["stats"]["in_field_publications"] == 2 and e["stats"]["in_field_percent"] == 100
     assert e["stats"]["total_publications"] == 2 and e["stats"]["since_year"] == 2019
     assert e["heading_name"] == "Lovelace Ada" and e["apella_field"] == "Ρομποτική"
-    assert e["indicative"][0]["reference"].startswith("Lovelace A., Hopper G., Deep reinforcement")
+    assert any(r["reference"].startswith("Lovelace A., Hopper G., Deep reinforcement") for r in e["indicative"])
     # Hand edits are kept and flagged.
     c.put(f"/api/disciplines/{d['id']}/experts/A1", json={"justification": "Νέο κείμενο."})
     e = c.get(f"/api/disciplines/{d['id']}/experts").json()["results"][0]
@@ -445,3 +447,23 @@ def test_legal_paths(monkeypatch):
     assert legal.determine("external", "Μηχανική Ρευστών", t, 4, 90, True)["path"] == "not_met"     # record not extensive
     assert legal.determine("external", "Μηχανική Ρευστών", t, 40, 90, False)["path"] == "not_met"  # other field
     assert legal.determine(None, None, t, 40, 90, True)["path"] == "type_missing"
+
+
+def test_password_protects_changes_not_viewing(env, monkeypatch):
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    monkeypatch.setenv("ADMIN_PASSWORD", "s3cret")
+    c.cookies.clear()
+    assert c.get("/api/disciplines").status_code == 200 and c.get(f"/api/disciplines/{d['id']}/experts").status_code == 200
+    st = c.get("/api/status").json()
+    assert st["auth_required"] and not st["can_edit"]
+    assert c.post("/api/disciplines", json={"title": "X discipline", "description": "A description long enough to pass."}).status_code == 401
+    assert c.post("/api/pool", json={"author_id": "A1"}).status_code == 401
+    assert c.get("/api/authors/search", params={"q": "Pandis"}).status_code == 401
+    assert c.post("/api/login", json={"password": "nope"}).status_code == 401
+    assert c.post("/api/login", json={"password": "s3cret"}).status_code == 200
+    assert c.get("/api/status").json()["can_edit"]
+    assert c.post("/api/pool", json={"author_id": "A1"}).status_code == 200
+    monkeypatch.setenv("ADMIN_PASSWORD", "changed")   # a new password signs everyone out
+    assert c.post("/api/pool", json={"author_id": "A2"}).status_code == 401

@@ -3,14 +3,16 @@
 > Keep this guide in step with the app. If you change ports, paths, settings or the service setup,
 > update it in the same change.
 
-This puts the app on a Ubuntu 22.04 or 24.04 server so that colleagues can use it in a browser. The
-app is single-user in design: there are no accounts, and **every visitor can spend your Anthropic and
-OpenAlex credit**. So it must never be reachable without a password.
+This puts the app on a Ubuntu 22.04 or 24.04 server so that colleagues can use it in a browser.
+Viewing saved disciplines, rankings and expert texts is public. Anything that changes data or spends
+Anthropic/OpenAlex credit (adding or editing researchers and disciplines, searches, rankings, imports,
+expert texts) needs the password in `ADMIN_PASSWORD`. **Never run it on a server without
+`ADMIN_PASSWORD` set**, or every visitor can spend your credit.
 
 Shape:
 
 ```
-browser ──HTTPS──> Caddy (ports 80/443, password, certificate) ──> uvicorn 127.0.0.1:8010 (systemd)
+browser ──HTTPS──> Caddy (ports 80/443, certificate) ──> uvicorn 127.0.0.1:8010 (systemd, ADMIN_PASSWORD for changes)
                                                                      └─ /opt/discipline_committee/data/cache.sqlite3
 ```
 
@@ -55,7 +57,11 @@ ANTHROPIC_API_KEY=...
 ANTHROPIC_WORKSPACE_ID=...          # if your key is scoped to a workspace
 OPENALEX_API_KEY=...                # optional
 DB_PATH=/opt/discipline_committee/data/cache.sqlite3
+ADMIN_PASSWORD=...                  # required on a server: protects every change and paid call
 ```
+
+Use a long password (e.g. `openssl rand -base64 18`). Changing it signs everyone out. Editors use the
+**Sign in to edit** button; sign-in lasts 30 days in that browser.
 
 Tip: give the server its own Anthropic key, in its own Console workspace with a monthly spend
 limit, so the server's spending is capped and can be revoked without touching your PC's key.
@@ -102,7 +108,7 @@ journalctl -u discipline-matcher -f           # logs
 
 The app listens only on 127.0.0.1, so it is not reachable from outside until Caddy is set up.
 
-## 5. Caddy: HTTPS and a password
+## 5. Caddy: HTTPS
 
 Install Caddy from its official repository (https://caddyserver.com/docs/install#debian-ubuntu-raspbian):
 
@@ -112,20 +118,10 @@ curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | sudo 
 sudo apt update && sudo apt install -y caddy
 ```
 
-Make a password hash (you type the password; only the hash goes in the file):
-
-```bash
-caddy hash-password
-```
-
 Replace `/etc/caddy/Caddyfile` with:
 
 ```
 matcher.example.org {
-    basic_auth {
-        kosta <paste-the-hash-here>
-        # one line per colleague: name and hash
-    }
     request_body {
         max_size 20MB
     }
@@ -137,8 +133,12 @@ matcher.example.org {
 sudo systemctl reload caddy
 ```
 
-Caddy obtains and renews the HTTPS certificate itself. Open `https://matcher.example.org`; the
-browser asks for the name and password.
+HTTPS matters here: the sign-in cookie is marked Secure behind HTTPS, and the password must not
+travel in clear text. If you'd rather keep even viewing private, add a `basic_auth` block (hash from
+`caddy hash-password`) inside the site block; the app's own password still guards changes.
+
+Caddy obtains and renews the HTTPS certificate itself. Open `https://matcher.example.org`: anyone can view;
+choose **Sign in to edit** to make changes.
 
 Firewall, if you use ufw:
 

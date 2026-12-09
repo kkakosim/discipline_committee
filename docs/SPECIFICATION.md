@@ -120,8 +120,9 @@ All are read once at import time from the environment or `.env`.
 | `CLAUDE_MODEL_MID` | `claude-sonnet-5-5` | Mid tier: baseline justifications. |
 | `CLAUDE_MODEL_FAST` | `claude-haiku-5-5` | Cheap tier: Latin spellings of Greek names, paper-in-field classification. |
 | `ELECTOR_RULES_PATH` | `rules/elector_rules.md` | Legal criteria for same-subject electors (Greek text, `<!-- -->` comments stripped), sent to Claude for judging and Greek texts (§7.11). Editing it changes the discipline key, so rankings re-score. |
-| `LEGAL_SHARE_BASIS` | `core` | Papers counted for the 50% share and the extensive record: `core` (strict) or `broad` (core + adjacent). Part of the discipline key. |
+| `LEGAL_SHARE_BASIS` | `broad` (Kosta's choice, 2026-12-09) | Papers counted for the 50% share and the extensive record: `core` (strict) or `broad` (core + adjacent). Part of the discipline key. |
 | `EXTENSIVE_MIN_PAPERS` | `10` | In-field papers that count as an "extensive published record" for the external path (a guess; the law gives no number). |
+| `ADMIN_PASSWORD` | empty | Password for changes (§7.13). Empty: everything open (local use only). |
 | `MODEL_<TASK>` | empty | Per-task override, e.g. `MODEL_CLASSIFY=claude-opus-5-5`. Tasks: DECOMPOSE, JUDGE, BASELINE, CLASSIFY, GREEK_SUMMARY, GREEK_EXPERT, SPELLING. |
 | `OPENALEX_API_KEY` | (none) | Optional. Raises the daily OpenAlex budget 10x and enables cursor paging. Sent as `Authorization: Bearer`. |
 | `DB_PATH` | `data/cache.sqlite3` | SQLite file (directory is created). |
@@ -140,6 +141,7 @@ All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex o
 | Method and path | Body / query | Returns |
 |---|---|---|
 | `GET /` | | The UI. |
+| `POST /api/login` / `POST /api/logout` | `{password}` / – | Sign in / out for changes (§7.13). |
 | `GET /api/status` | | Model, whether keys are configured, `ai_weight`. |
 | `GET /api/disciplines` | | `{results: [discipline]}`, newest edit first. |
 | `POST /api/disciplines` | `{title (2-200), description (20-8000)}` | The created discipline. |
@@ -281,8 +283,8 @@ Generation (`experts.generate`, background, 3 in parallel with other work):
 2. **Classification**: `llm.classify_in_field` sends papers in batches of 150 (id, title, venue,
    year, 5 keywords) with the discipline title and description, effort `low`, and gets a verdict per
    paper (title, venue, keywords and the first 400 characters of the abstract, batches of 100):
-   `core`, `adjacent` or `outside`. Only `core` counts, unless `LEGAL_SHARE_BASIS=broad` (core +
-   adjacent); both counts are stored (`core_publications`, `adjacent_publications`). The prompt is deliberately strict
+   `core`, `adjacent` or `outside`. Core + adjacent count (`LEGAL_SHARE_BASIS=broad`, the default);
+   `core` counts only core papers; both counts are stored (`core_publications`, `adjacent_publications`). The prompt is deliberately strict
    (judge against the description, not the broad branch; when unsure, `adjacent`), because the
    count drives the 50% legal test. An earlier yes/no prompt counted 89-100% of papers as in-field
    for researchers with a 30% match.
@@ -436,6 +438,19 @@ y→i, ph→f), so «Κοκκόρης», "kokkoris" and "Kokkóris" match each o
 last word of the name. The listing also has two independent filters, *Experts / Relevant only* and *Internal / External / Type
 not set*; each row carries its own **Expert** tick and **Internal / External** selector, so any
 combination is possible. The pool has the type filter.
+
+### 7.13 Access: public viewing, password for changes (`app/auth.py`)
+
+With `ADMIN_PASSWORD` set, a middleware returns 401 for every `/api/` request except reads, and
+for the reads that spend money or only serve editing (`GET /api/authors/search`,
+`/api/disciplines/{id}/discover`, `/api/imports...`). Viewing disciplines, runs, rankings, experts
+and the Word export stays public. `POST /api/login {password}` sets an HttpOnly, SameSite=Strict
+cookie (`<expiry>.<HMAC>` keyed by the password, 30 days, Secure behind HTTPS); `POST
+/api/logout` clears it; a wrong password waits 1 s. `/api/status` reports `auth_required` and
+`can_edit`. In the UI, viewers see no editing controls (CSS class `ed` hidden, `ro` inert under
+`body.readonly`); a 401 opens the sign-in box and retries once. The page footer carries
+«© Konstantinos E Kakosimos» linking to https://kkakosim.github.io; the model name is no longer
+shown on the page.
 
 ## 8. Data model (SQLite)
 

@@ -23,6 +23,8 @@ match a scientific discipline.
   external; the tool checks literal identity of the APELLA subject, the share of work in the
   discipline (≥50% for internal electors) and, for external ones, same scientific field plus an
   extensive record, and shows which path applies.
+- **Access.** Viewing is public; set `ADMIN_PASSWORD` in `.env` so that adding or changing anything
+  (and every call that costs API credit) needs **Sign in to edit**. Required on a server.
 - **Filter and sort.** Researcher lists filter as you type (names and affiliations, Greek or Latin,
   accents ignored) and sort by surname; the listing has an "Experts only" filter.
 - **Subject matter experts.** Per discipline, tick **Expert** on researchers in the listing. Each gets a Greek justification in the committee template's structure (paper counts, share

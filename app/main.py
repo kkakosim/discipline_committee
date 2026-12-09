@@ -5,11 +5,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import db, experts, importer, llm, openalex, service
+from . import auth, db, experts, importer, llm, openalex, service
 from .config import settings
 
 STATIC = Path(__file__).parent / "static"
@@ -29,6 +29,37 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Researcher-to-discipline matcher", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.middleware("http")
+async def require_sign_in(request: Request, call_next):
+    """Viewing is public; changes and anything that spends API money need the password (auth.py)."""
+    if auth.needs_auth(request.method, request.url.path) and not auth.valid(request.cookies.get(auth.COOKIE)):
+        return JSONResponse({"detail": "Sign in to make changes."}, status_code=401)
+    return await call_next(request)
+
+
+class LoginIn(BaseModel):
+    password: str = Field(max_length=200)
+
+
+@app.post("/api/login")
+def login(body: LoginIn, request: Request):
+    if not auth.check_password(body.password):
+        import time as _t
+        _t.sleep(1)  # slows down guessing
+        raise HTTPException(401, "Wrong password" if auth.enabled() else "No password is set on the server")
+    resp = JSONResponse({"ok": True})
+    https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    resp.set_cookie(auth.COOKIE, auth.make_token(), max_age=auth.MAX_AGE, httponly=True, samesite="strict", secure=https)
+    return resp
+
+
+@app.post("/api/logout")
+def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(auth.COOKIE)
+    return resp
 
 
 def _guard(fn, *args, **kwargs):
@@ -88,9 +119,9 @@ def index():
 
 
 @app.get("/api/status")
-def status():
+def status(request: Request):
     from .config import TASKS
-    return {"model": settings.claude_model, "models": {t: settings.model_for(t) for t in TASKS},
+    return {"auth_required": auth.enabled(), "can_edit": auth.valid(request.cookies.get(auth.COOKIE)),"model": settings.claude_model, "models": {t: settings.model_for(t) for t in TASKS},
             "claude_key_configured": settings.llm_available,
             "openalex_key_configured": bool(settings.openalex_api_key), "ai_weight": settings.ai_weight}
 
