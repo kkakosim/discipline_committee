@@ -410,7 +410,7 @@ def formal_match(d: dict, apella: str | None, compute: bool = True) -> dict | No
     hit = db.get_formal_match(d["id"], key, norm)
     if hit and compute and hit["same_title"] is None and hit["score"] >= NEAR_IDENTITY_MIN:
         hit["same_title"] = check_same_title(d, apella, key, norm)
-    if hit and compute and hit["parent"] is None and hit["score"] < settings.formal_same_field:
+    if hit and compute and hit["parent"] is None and PARENT_MIN <= hit["score"] < settings.formal_same_field:
         hit["parent"] = check_parent(d, apella, key, norm)
     if hit or not compute:
         return {**hit, "identity": False} if hit else None
@@ -422,7 +422,7 @@ def formal_match(d: dict, apella: str | None, compute: bool = True) -> dict | No
     same = check_same_title(d, apella, key, norm) if score >= NEAR_IDENTITY_MIN else False
     if same is False and score < NEAR_IDENTITY_MIN:
         db.set_formal_same_title(d["id"], key, norm, False)
-    parent = check_parent(d, apella, key, norm) if score < settings.formal_same_field else None
+    parent = check_parent(d, apella, key, norm) if PARENT_MIN <= score < settings.formal_same_field else None
     return {"score": score, "reason": m.reason, "identity": False, "same_title": same, "parent": parent}
 
 
@@ -454,7 +454,7 @@ def backfill_parent_checks(d: dict, apellas: list[str]) -> None:
         for a, tag in todo:
             try:
                 fm = db.get_formal_match(d["id"], key, tag[2])
-                if fm and fm["parent"] is None and fm["score"] < settings.formal_same_field:
+                if fm and fm["parent"] is None and PARENT_MIN <= fm["score"] < settings.formal_same_field:
                     check_parent(d, a, key, tag[2])
             finally:
                 _parent_pending.discard(tag)
@@ -504,7 +504,8 @@ def same_field_for(d: dict, aid: str, fm: dict | None, fallback: bool | None,
     return fallback, "work", None
 
 
-NEAR_IDENTITY_MIN = 85   # formal score of "the same subject in other words"
+NEAR_IDENTITY_MIN = 85
+PARENT_MIN = 30          # below: a different branch, never a parent subject   # formal score of "the same subject in other words"
 IDENTITY_MODES = ("literal", "translation", "near")
 
 
@@ -1080,7 +1081,7 @@ def run_report(run_id: int) -> dict:
     if disc:
         missing = [r["legal"]["apella_field"] for r in ranking if r.get("legal") and r["legal"].get("formal")
                    and r["legal"]["formal"].get("parent") is None and not r["legal"]["formal"].get("identity")
-                   and r["legal"]["formal"]["score"] < settings.formal_same_field]
+                   and PARENT_MIN <= r["legal"]["formal"]["score"] < settings.formal_same_field]
         if missing:
             backfill_parent_checks(disc, missing)
     return {**{k: run[k] for k in ("id", "discipline_id", "discipline_key", "status", "error", "created_at", "finished_at")},

@@ -187,6 +187,8 @@ def connect():
                 conn.execute("ALTER TABLE formal_matches ADD COLUMN same_title INTEGER")
             if "parent" not in f_cols:  # 1: a broader subject that contains the discipline; NULL: not checked
                 conn.execute("ALTER TABLE formal_matches ADD COLUMN parent INTEGER")
+            if "parent_v" not in f_cols:  # version of the parent question; older "no" answers are asked again
+                conn.execute("ALTER TABLE formal_matches ADD COLUMN parent_v INTEGER")
             m_cols = {r[1] for r in conn.execute("PRAGMA table_info(discipline_members)")}
             for col in ("same_field_override INTEGER", "same_field_note TEXT"):
                 if col.split()[0] not in m_cols:
@@ -279,16 +281,24 @@ def elector_types(did: int) -> dict[str, str]:
 
 def get_formal_match(did: int, text_key: str, apella_norm: str) -> dict | None:
     with connect() as c:
-        row = c.execute("SELECT score, reason, same_title, parent FROM formal_matches WHERE discipline_id = ? AND text_key = ? "
-                        "AND apella_norm = ?", (did, text_key, apella_norm)).fetchone()
+        row = c.execute("SELECT score, reason, same_title, parent, parent_v FROM formal_matches WHERE discipline_id = ? "
+                        "AND text_key = ? AND apella_norm = ?", (did, text_key, apella_norm)).fetchone()
+    if not row:
+        return None
     b = lambda v: None if v is None else bool(v)
-    return {"score": row[0], "reason": row[1], "same_title": b(row[2]), "parent": b(row[3])} if row else None
+    parent = b(row[3])
+    if parent is False and (row[4] or 1) < PARENT_VERSION:
+        parent = None  # a "no" from an older version of the question: ask again
+    return {"score": row[0], "reason": row[1], "same_title": b(row[2]), "parent": parent}
+
+
+PARENT_VERSION = 2
 
 
 def set_formal_parent(did: int, text_key: str, apella_norm: str, parent: bool, reason: str | None = None) -> None:
     with connect() as c:
-        c.execute("UPDATE formal_matches SET parent = ?, reason = COALESCE(?, reason) WHERE discipline_id = ? AND text_key = ? "
-                  "AND apella_norm = ?", (int(parent), reason, did, text_key, apella_norm))
+        c.execute("UPDATE formal_matches SET parent = ?, parent_v = ?, reason = COALESCE(?, reason) WHERE discipline_id = ? "
+                  "AND text_key = ? AND apella_norm = ?", (int(parent), PARENT_VERSION, reason, did, text_key, apella_norm))
 
 
 def set_same_field_override(did: int, author_id: str, value: bool | None, note: str | None) -> None:
