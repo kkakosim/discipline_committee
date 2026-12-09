@@ -49,7 +49,7 @@ def fake_claude(requests_seen):
                              "institution_en": "University of Patras" if r["institution"] == "ΠΑΝΕΠΙΣΤΗΜΙΟ ΠΑΤΡΩΝ" else r["institution"],
                              "department_en": ""} for r in rows]}
         elif "<papers>" in content:
-            out = {"in_field_ids": ["W1", "W999"]}
+            out = {"papers": [{"id": "W1", "verdict": "core"}, {"id": "W2", "verdict": "adjacent"}, {"id": "W999", "verdict": "core"}]}
         elif content.startswith("<title>"):
             out = {"summary_bullets": ["Προσανατολισμός στη ρομποτική μάθηση."], "counting_criterion": "αφορούν ρομποτική μάθηση"}
         elif content.startswith("<input>"):

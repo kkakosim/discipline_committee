@@ -278,8 +278,11 @@ Generation (`experts.generate`, background, 3 in parallel with other work):
 1. Load the researcher's papers (cache rules of §7.1). Papers cached before author lists were
    stored (no `authors` key) are re-fetched once.
 2. **Classification**: `llm.classify_in_field` sends papers in batches of 150 (id, title, venue,
-   year, 5 keywords) with the discipline title and description, effort `low`, and gets back the
-   ids inside the discipline (judged mainly from title and venue, as in the template).
+   year, 5 keywords) with the discipline title and description, effort `low`, and gets a verdict per
+   paper: `core`, `adjacent` or `outside`. Only `core` counts. The prompt is deliberately strict
+   (judge against the description, not the broad branch; when unsure, `adjacent`), because the
+   count drives the 50% legal test. An earlier yes/no prompt counted 89-100% of papers as in-field
+   for researchers with a 30% match.
 3. **Statistics** (`compute_stats`): `total_publications` (all fetched works), `since_year`,
    `articles_and_reviews` (OpenAlex types `article`, `review`), `total_citations`,
    `in_field_publications`, `in_field_percent` (= in-field / total, rounded), `in_field_citations`,
