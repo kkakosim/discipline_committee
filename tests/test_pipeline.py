@@ -30,7 +30,8 @@ DECOMP = {"field_name": "Robot learning", "subareas": [
 JUDGE = {"subareas": [
     {"name": "Reinforcement learning for robots", "score": 85, "justification": "W1 is core work.", "evidence_work_ids": ["W1"]},
     {"name": "Computer vision", "score": 20, "justification": "Little direct work.", "evidence_work_ids": []},
-], "overall_justification": "Good fit for robot learning; weak on vision."}
+], "overall_justification": "Good fit for robot learning; weak on vision.",
+   "same_scientific_field": True, "same_field_reason": "Machine learning for robots is part of robotics."}
 
 
 calls_by_kind = {"decompose": 0, "judge": 0}
@@ -53,7 +54,7 @@ def fake_claude(requests_seen):
             out = {"summary_bullets": ["Προσανατολισμός στη ρομποτική μάθηση."], "counting_criterion": "αφορούν ρομποτική μάθηση"}
         elif content.startswith("<input>"):
             assert "Ρομποτική" in content or "apella_field" in content
-            out = {"heading_name": "Lovelace Ada", "heading_institution": "Uni",
+            out = {"same_scientific_field": True, "heading_name": "Lovelace Ada", "heading_institution": "Uni",
                    "justification": "Στο OpenAlex καταγράφονται 2 δημοσιεύσεις.", "indicative_work_ids": ["W1"]}
         elif "justification_input" in content:
             out = {"justification": BASELINE_TEXT[0]}
@@ -134,6 +135,20 @@ def test_discipline_pool_and_ranking(env):
     assert top["subareas"][0]["similarity_score"] > top["subareas"][1]["similarity_score"]
     assert top["subareas"][0]["evidence"][0]["id"] == "W1"
     assert calls_by_kind == {"decompose": 1, "judge": 2}
+
+    # Legal path: needs the elector type; the classifier puts W1 (of A1's papers) in the field.
+    assert top.get("legal_inputs", {}).get("same_scientific_field") is True or run["ranking"][0]["legal"]
+    leg = {x["author_id"]: x["legal"] for x in run["ranking"]}
+    assert leg["A1"]["path"] == "type_missing"
+    assert c.put("/api/authors/A1/elector_type", json={"elector_type": "bogus"}).status_code == 422
+    c.put("/api/authors/A1/elector_type", json={"elector_type": "external"})
+    c.put("/api/authors/A2/apella", json={"apella_field": "ROBOT  Learning"})
+    c.put("/api/authors/A2/elector_type", json={"elector_type": "internal"})
+    leg = {x["author_id"]: x["legal"] for x in c.get(f"/api/runs/{run['id']}").json()["ranking"]}
+    assert leg["A1"]["path"] in ("external_field", "not_met") and leg["A1"]["elector_type"] == "external"
+    assert leg["A2"]["path"] == "identity" and leg["A2"]["literal_identity"] and leg["A2"]["stale"]
+    assert next(a for a in c.get("/api/pool").json()["results"] if a["id"] == "A2")["elector_type"] == "internal"
+    assert "<criteria>" in seen[1]["system"][0]["text"] if isinstance(seen[1]["system"], list) else "<criteria>" in seen[1]["system"]
 
     # Baseline: A1. A2 scores the same, so it gets a relevance justification.
     rid = run["id"]
@@ -416,3 +431,17 @@ def test_suggestion_ignores_other_first_names_and_tiny_duplicates():
     finally:
         oa.search_authors, oa.top_works = orig
     assert out[0]["id"] in ("A1", "A3") and [c["id"] for c in out if c.get("suggested")] == [out[0]["id"]]
+
+
+def test_legal_paths(monkeypatch):
+    from app import legal
+    assert legal.literal_identity("«Φαινόμενα  Μεταφοράς»", "φαινομενα μεταφορας")
+    assert not legal.literal_identity("Μηχανική Ρευστών", "Φαινόμενα Μεταφοράς") and not legal.literal_identity("", "")
+    t = "Φαινόμενα Μεταφοράς"
+    assert legal.determine("internal", "Φαινόμενα Μεταφοράς", t, 3, 5, False)["path"] == "identity"
+    assert legal.determine("internal", "Μηχανική Ρευστών", t, 40, 55, False)["path"] == "internal_50"
+    assert legal.determine("internal", "Μηχανική Ρευστών", t, 40, 45, True)["path"] == "not_met"
+    assert legal.determine("external", "Μηχανική Ρευστών", t, 40, 20, True)["path"] == "external_field"
+    assert legal.determine("external", "Μηχανική Ρευστών", t, 4, 90, True)["path"] == "not_met"     # record not extensive
+    assert legal.determine("external", "Μηχανική Ρευστών", t, 40, 90, False)["path"] == "not_met"  # other field
+    assert legal.determine(None, None, t, 40, 90, True)["path"] == "type_missing"

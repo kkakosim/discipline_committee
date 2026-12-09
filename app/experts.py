@@ -7,7 +7,7 @@ import io
 import re
 import traceback
 
-from . import db, llm, openalex, service
+from . import db, legal, llm, openalex, service
 
 GREEK_MONTHS = ["Ιανουάριος", "Φεβρουάριος", "Μάρτιος", "Απρίλιος", "Μάιος", "Ιούνιος", "Ιούλιος",
                 "Αύγουστος", "Σεπτέμβριος", "Οκτώβριος", "Νοέμβριος", "Δεκέμβριος"]
@@ -87,8 +87,16 @@ def generate(did: int, author_id: str) -> None:
         prompt_stats = {k: stats[k] for k in ("total_publications", "since_year", "articles_and_reviews",
                                               "total_citations", "in_field_publications", "in_field_percent",
                                               "in_field_citations")}
+        apella, kind = db.get_legal_fields(author_id)
+        # Path before the same-field judgment, which the writer makes for external researchers.
+        pre = legal.determine(kind, apella, d["title"], stats["in_field_publications"], stats["in_field_percent"], True)
+        path = "external_candidate" if pre["path"] == "external_field" else pre["path"]
+        legal_in = {"path": path, "elector_type": kind or None, "literal_identity": pre["literal_identity"],
+                    "extensive_record": pre["extensive_record"], "in_field_percent": stats["in_field_percent"]}
         text = llm.greek_expert_justification(d["title"], summary["summary_bullets"], researcher,
-                                              db.get_apella_field(author_id), prompt_stats, papers)
+                                              apella, prompt_stats, papers, legal_in)
+        stats["same_scientific_field"] = text.same_scientific_field
+        stats["apella_used"] = apella or None
         by_id = {w["id"]: w for w in inside}
         picked = [by_id[i] for i in text.indicative_work_ids if i in by_id][:5]
         for w in inside:  # top up with the most cited if Claude returned fewer than 5
@@ -107,6 +115,17 @@ def generate(did: int, author_id: str) -> None:
     except Exception as e:
         traceback.print_exc()
         db.upsert_expert(did, author_id, status="error", error=f"Unexpected error: {e}")
+
+
+def legal_for(e: dict, discipline_title: str) -> dict | None:
+    """Legal path of a marked expert, from the exact paper count and the current APELLA subject and type."""
+    st = e.get("stats")
+    if not st:
+        return None
+    out = legal.determine(e.get("elector_type"), e.get("apella_field"), discipline_title, st["in_field_publications"],
+                          st["in_field_percent"], st.get("same_scientific_field"))
+    out["stale"] = "apella_used" in st and (e.get("apella_field") or None) != st["apella_used"]
+    return out
 
 
 def mark(did: int, author_id: str) -> None:
@@ -147,7 +166,9 @@ def export_docx(did: int) -> bytes:
     style = doc.styles["Normal"]
     style.font.name = "Calibri"
     style.font.size = Pt(11)
-    doc.add_heading("Αιτιολόγηση ένταξης εξωτερικών εκλεκτόρων ίδιου γνωστικού αντικειμένου", level=1)
+    kinds = {e.get("elector_type") for e in experts}
+    who = "εξωτερικών εκλεκτόρων" if kinds == {"external"} else "εσωτερικών εκλεκτόρων" if kinds == {"internal"} else "εκλεκτόρων"
+    doc.add_heading(f"Αιτιολόγηση ένταξης {who} ίδιου γνωστικού αντικειμένου", level=1)
     p = doc.add_paragraph()
     p.add_run("Γνωστικό αντικείμενο: ").bold = True
     p.add_run(f"«{d['title']}».")
@@ -155,7 +176,7 @@ def export_docx(did: int) -> bytes:
     for b in summary["summary_bullets"]:
         doc.add_paragraph(b, style="List Bullet")
     doc.add_paragraph(
-        "Προτείνεται η ένταξη των παρακάτω εξωτερικών μελών στους εκλέκτορες ίδιου γνωστικού αντικειμένου. "
+        f"Προτείνεται η ένταξη των παρακάτω {'εξωτερικών ' if kinds == {'external'} else 'εσωτερικών ' if kinds == {'internal'} else ''}μελών στους εκλέκτορες ίδιου γνωστικού αντικειμένου. "
         f"Τα βιβλιομετρικά στοιχεία προέρχονται από τη βάση OpenAlex ({GREEK_MONTHS[today.month - 1]} {today.year}). "
         f"Ως έργο εντός του γνωστικού αντικειμένου μετρήθηκαν οι δημοσιεύσεις που {summary['counting_criterion'].rstrip('.')}. "
         "Η καταμέτρηση στηρίχθηκε στους τίτλους και στα περιοδικά δημοσίευσης."

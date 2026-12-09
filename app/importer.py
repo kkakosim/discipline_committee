@@ -327,6 +327,8 @@ def _add_all(import_id: int, choices: dict[int, str | None], rows: dict, expert_
             if d.get("member_subject"):
                 db.set_apella_field(aid, d["member_subject"])
             db.set_author_metadata(aid, {k: v for k, v in d.items() if k != "row_no" and v})
+            if not db.get_legal_fields(aid)[1]:  # the register lists external electors; editable in the pool
+                db.set_elector_type(aid, "external")
             # Register rows marked 'Ι' (same subject) can be marked as experts of a chosen discipline.
             if expert_did is not None and norm(d.get("same_or_related", "")) in ("Ι", "I"):
                 experts.mark(expert_did, aid)

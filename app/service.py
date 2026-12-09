@@ -10,7 +10,7 @@ import traceback
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-from . import db, embeddings, llm, openalex
+from . import legal, db, embeddings, llm, openalex
 from .config import settings
 
 TOP_K_FOR_SCORE = 5   # mean of the k most similar papers gives the similarity score
@@ -56,7 +56,8 @@ def add_to_pool(author_id: str) -> dict:
 
 def discipline_key(d: dict) -> str:
     # Results are reused only while the text, model and score blend are unchanged.
-    raw = f"{d['title']}\n{d['description']}\n{settings.model_for('judge')}\n{settings.ai_weight}"
+    raw = (f"{d['title']}\n{d['description']}\n{settings.model_for('judge')}\n{settings.ai_weight}\n"
+           f"{hashlib.sha1(settings.elector_rules().encode()).hexdigest()}")
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
 
@@ -109,7 +110,7 @@ def profile_summary(works: list[dict]) -> dict:
     }
 
 
-def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition) -> dict:
+def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition, field_text: str | None = None) -> dict:
     if not works:
         raise NotFound("No papers found for this researcher in OpenAlex.")
     queries = [f"{s.name}. {s.description} {' '.join(s.keywords)}" for s in decomp.subareas]
@@ -123,7 +124,10 @@ def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition
         sim_scores[s.name] = embeddings.to_percent(sum(row[i] for i in top) / len(top), backend)
         per_subarea_works[s.name] = [works[i] for i in order[:TOP_K_FOR_JUDGE]]
 
-    judgment = llm.judge_match(author, decomp, per_subarea_works, profile_summary(works))
+    apella, _ = db.get_legal_fields(author["id"]) if author.get("id") else (None, None)
+    judgment = llm.judge_match(author, decomp, per_subarea_works, profile_summary(works), apella)
+    # Share of all papers in the discipline (cheap model, titles only), for the legal criteria.
+    in_field = llm.classify_in_field(field_text or decomp.field_name, works)
     by_name = {j.name.strip().lower(): j for j in judgment.subareas}
     own_names = {s.name.strip().lower() for s in decomp.subareas}
     same_shape = len(judgment.subareas) == len(decomp.subareas)
@@ -152,6 +156,13 @@ def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition
         "subareas": rows,
         "method": {"model": settings.model_for("judge"), "similarity_backend": backend,
                    "ai_weight": w_ai, "papers_considered": len(works)},
+        "legal_inputs": {
+            "in_field_publications": len(in_field),
+            "in_field_percent": round(100 * len(in_field) / len(works)),
+            "same_scientific_field": judgment.same_scientific_field,
+            "same_field_reason": judgment.same_field_reason,
+            "apella_used": apella or None,
+        },
     }
 
 
@@ -162,7 +173,7 @@ def assess_one(d: dict, decomp: llm.FieldDecomposition, author_id: str, force_re
         prev = db.find_result(d["key"], author_id, not_before=cache["fetched_at"] or 0)
         if prev:
             return prev, True
-    result = score_author(author, works, decomp)
+    result = score_author(author, works, decomp, f"{d['title']}\n\n{d['description']}")
     result["cache"] = cache
     return result, False
 
@@ -214,8 +225,10 @@ def run_report(run_id: int) -> dict:
         names[aid] = (a or {}).get("name") or aid
     done = {r["author_id"] for r in run["results"]}
     ranking = sorted(run["results"], key=lambda r: (r["overall_percent"] is None, -(r["overall_percent"] or 0)))
+    disc = db.get_discipline(run["discipline_id"])
     for r in ranking:
         r["name"] = names.get(r["author_id"], r["author_id"])
+        r["legal"] = legal_for(r, disc["title"] if disc else "")
     pending = [{"author_id": a, "name": names[a]} for a in run["author_ids"] if a not in done]
 
     baseline = None
@@ -236,6 +249,20 @@ def run_report(run_id: int) -> dict:
     return {**{k: run[k] for k in ("id", "discipline_id", "status", "error", "created_at", "finished_at")},
             "total": len(run["author_ids"]), "done": len(done), "ranking": ranking, "pending": pending,
             "baseline": baseline}
+
+
+def legal_for(result: dict, discipline_title: str) -> dict | None:
+    """Legal path for a scored researcher, using their current APELLA subject and elector type."""
+    li = (result.get("result") or {}).get("legal_inputs")
+    if result.get("status", "done") != "done" or not li:
+        return None
+    apella, kind = db.get_legal_fields(result["author_id"])
+    out = legal.determine(kind, apella, discipline_title, li["in_field_publications"], li["in_field_percent"],
+                          li["same_scientific_field"])
+    out["same_field_reason"] = li.get("same_field_reason")
+    # The same-field judgment was made with the APELLA subject at scoring time.
+    out["stale"] = (apella or None) != li.get("apella_used")
+    return out
 
 
 # ---------- baseline researcher ----------

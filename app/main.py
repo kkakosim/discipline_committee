@@ -158,8 +158,11 @@ def set_baseline(run_id: int, body: BaselineIn):
 
 @app.get("/api/disciplines/{did}/experts")
 def list_experts(did: int):
-    _guard(service.get_discipline, did)
-    return {"results": db.list_experts(did)}
+    d = _guard(service.get_discipline, did)
+    rows = db.list_experts(did)
+    for e in rows:
+        e["legal"] = experts.legal_for(e, d["title"])
+    return {"results": rows}
 
 
 @app.post("/api/disciplines/{did}/experts")
@@ -266,6 +269,16 @@ def list_pool():
 @app.post("/api/pool")
 def add_to_pool(body: PoolAdd):
     return _guard(service.add_to_pool, body.author_id)
+
+
+class ElectorTypeIn(BaseModel):
+    elector_type: str | None = Field(default=None, pattern="^(internal|external)?$")
+
+
+@app.put("/api/authors/{author_id}/elector_type")
+def set_elector_type(author_id: str, body: ElectorTypeIn):
+    db.set_elector_type(author_id, body.elector_type or None)
+    return {"ok": True}
 
 
 @app.put("/api/authors/{author_id}/apella")

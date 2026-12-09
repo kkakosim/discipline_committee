@@ -18,8 +18,14 @@ match a scientific discipline.
   matching its subareas; add the ones you want to the pool.
 - **Baseline.** In a finished ranking, pick one researcher as the baseline: everyone scoring at or
   above them gets a justification of why they are equally or more relevant, without naming them.
-- **Subject matter experts.** Per discipline, mark researchers with at least 50% of their work in
-  it. Each gets a Greek justification in the committee template's structure (paper counts, share
+- **Legal criteria.** The committee's rules for same-subject electors live in
+  `rules/elector_rules.md` (path set by `ELECTOR_RULES_PATH`). Each researcher is internal or
+  external; the tool checks literal identity of the APELLA subject, the share of work in the
+  discipline (≥50% for internal electors) and, for external ones, same scientific field plus an
+  extensive record, and shows which path applies.
+- **Filter and sort.** Researcher lists filter as you type (names and affiliations, Greek or Latin,
+  accents ignored) and sort by surname; the listing has an "Experts only" filter.
+- **Subject matter experts.** Per discipline, tick **Expert** on researchers in the listing. Each gets a Greek justification in the committee template's structure (paper counts, share
   in the discipline, citations, 5 indicative publications), editable, and the list downloads as a
   Word document. Every researcher can carry their formal APELLA subject.
 - **Rank.** Score the whole pool, or only selected researchers, against a discipline. Runs work in

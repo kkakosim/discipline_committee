@@ -133,6 +133,8 @@ def connect():
                 conn.execute("ALTER TABLE authors ADD COLUMN apella_field TEXT")
             if "metadata_json" not in cols:
                 conn.execute("ALTER TABLE authors ADD COLUMN metadata_json TEXT")
+            if "elector_type" not in cols:  # 'internal' (member of the department) or 'external'
+                conn.execute("ALTER TABLE authors ADD COLUMN elector_type TEXT")
             d_cols = {r[1] for r in conn.execute("PRAGMA table_info(disciplines)")}
             for col in ("greek_summary_json TEXT", "greek_summary_key TEXT"):
                 if col.split()[0] not in d_cols:
@@ -177,11 +179,11 @@ def list_pool() -> list[dict]:
     with connect() as c:
         rows = c.execute(
             "SELECT a.profile_json, a.works_fetched_at, a.added_at, "
-            "(SELECT COUNT(*) FROM works w WHERE w.author_id = a.id) AS n, a.apella_field, a.metadata_json "
+            "(SELECT COUNT(*) FROM works w WHERE w.author_id = a.id) AS n, a.apella_field, a.metadata_json, a.elector_type "
             "FROM authors a WHERE a.in_pool = 1 ORDER BY a.added_at"
         ).fetchall()
     return [{**json.loads(r[0]), "works_fetched_at": r[1], "added_at": r[2], "cached_papers": r[3],
-             "apella_field": r[4], "register": json.loads(r[5]) if r[5] else None} for r in rows]
+             "apella_field": r[4], "register": json.loads(r[5]) if r[5] else None, "elector_type": r[6]} for r in rows]
 
 
 def set_author_metadata(author_id: str, meta: dict) -> None:
@@ -192,6 +194,18 @@ def set_author_metadata(author_id: str, meta: dict) -> None:
 def set_apella_field(author_id: str, text: str | None) -> None:
     with connect() as c:
         c.execute("UPDATE authors SET apella_field = ? WHERE id = ?", (text or None, author_id))
+
+
+def set_elector_type(author_id: str, kind: str | None) -> None:
+    with connect() as c:
+        c.execute("UPDATE authors SET elector_type = ? WHERE id = ?", (kind or None, author_id))
+
+
+def get_legal_fields(author_id: str) -> tuple[str | None, str | None]:
+    """(APELLA subject, elector type) of a researcher."""
+    with connect() as c:
+        row = c.execute("SELECT apella_field, elector_type FROM authors WHERE id = ?", (author_id,)).fetchone()
+    return (row[0], row[1]) if row else (None, None)
 
 
 def get_apella_field(author_id: str) -> str | None:
@@ -425,7 +439,7 @@ def delete_expert(did: int, author_id: str) -> None:
 def list_experts(did: int) -> list[dict]:
     with connect() as c:
         rows = c.execute(
-            "SELECT e.*, a.profile_json, a.apella_field FROM discipline_experts e "
+            "SELECT e.*, a.profile_json, a.apella_field, a.elector_type FROM discipline_experts e "
             "LEFT JOIN authors a ON a.id = e.author_id WHERE e.discipline_id = ? ORDER BY e.created_at",
             (did,),
         ).fetchall()

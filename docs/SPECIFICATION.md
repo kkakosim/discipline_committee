@@ -44,7 +44,8 @@ Target deployment: run locally for testing, then on an Ubuntu server for a small
 | "All researchers" | Means the saved researcher pool, not all of OpenAlex. The **Find researchers** feature suggests OpenAlex authors to add. A run can be limited to selected researchers. |
 | Disciplines | Saved with a title and description; editable; subareas are regenerated after an edit. |
 | LLM | Claude, model chosen per task (§7.10): Opus 5.5 where quality matters, Sonnet 5.5 for baseline notes, Haiku 5.5 for light tasks. |
-| Subject matter experts | Marked manually per discipline. For each, Claude counts the papers inside the discipline (from titles, venues, keywords) and writes a Greek-only justification following the committee's sample document (structure and style only; the sample was for another discipline). Bibliometrics come from OpenAlex, not Scopus. |
+| Legal criteria | The committee's rules for same-subject electors (internal / external, literal identity of the APELLA subject, ≥50% exception, same scientific field) are stored in a file and applied as in §7.11. |
+| Subject matter experts | Marked manually per discipline, with a tick in the researcher listing. For each, Claude counts the papers inside the discipline (from titles, venues, keywords) and writes a Greek-only justification following the committee's sample document (structure and style only; the sample was for another discipline). Bibliometrics come from OpenAlex, not Scopus. |
 | APELLA field | Every researcher has an optional free-text field with the formal subject of their discipline as listed in the APELLA system; the Greek justification uses it where the template states the researcher's subject. |
 | Bulk import | Excel upload in the format of the register of external electors. Google Scholar has no API, so candidates come from OpenAlex: Claude proposes likely English spellings of Greek names (ELOT 743 transliteration as fallback) and the English institution name; candidates are ranked by name and institution and shown with affiliations, topics and top papers. The user picks one per row, skips it, or searches by hand; nothing is added without confirmation. |
 | Baseline researcher | The user picks one researcher in a finished ranking. The threshold is that researcher's overall %; every other researcher at or above it gets a relevance justification that must not name or refer to the baseline. (Interpretation of the owner's request "select one of the authors as the basis, i.e. >50% similarity".) |
@@ -79,6 +80,8 @@ server process (see §7.4).
 | `app/db.py` | SQLite schema, migrations and all queries. WAL mode; one short-lived connection per call. |
 | `app/embeddings.py` | Subarea-to-paper similarity: sentence-transformers if installed, else built-in TF-IDF. Cosine to percent calibration. |
 | `app/llm.py` | Claude calls with structured output: `decompose_field`, `judge_match`. Pydantic schemas. Raises `LLMError`. |
+| `app/legal.py` | Legal path for same-subject electors (§7.11). |
+| `rules/elector_rules.md` | The legal criteria text (Greek), configurable with `ELECTOR_RULES_PATH`. |
 | `app/experts.py` | Subject matter experts: paper classification, statistics, Greek justification, reference formatting, Word export. |
 | `app/importer.py` | Excel register parsing, Greek-to-Latin name variants, candidate search and ranking, background matching and adding. |
 | `app/service.py` | Business logic: cache-aware paper loading, pool, discipline keys and decomposition cache, scoring, ranking runs, discovery. |
@@ -116,6 +119,8 @@ All are read once at import time from the environment or `.env`.
 | `CLAUDE_MODEL` | `claude-opus-5-5` | Strong tier: decomposition, judging, Greek texts. |
 | `CLAUDE_MODEL_MID` | `claude-sonnet-5-5` | Mid tier: baseline justifications. |
 | `CLAUDE_MODEL_FAST` | `claude-haiku-5-5` | Cheap tier: Latin spellings of Greek names, paper-in-field classification. |
+| `ELECTOR_RULES_PATH` | `rules/elector_rules.md` | Legal criteria for same-subject electors (Greek text, `<!-- -->` comments stripped), sent to Claude for judging and Greek texts (§7.11). Editing it changes the discipline key, so rankings re-score. |
+| `EXTENSIVE_MIN_PAPERS` | `10` | In-field papers that count as an "extensive published record" for the external path (a guess; the law gives no number). |
 | `MODEL_<TASK>` | empty | Per-task override, e.g. `MODEL_CLASSIFY=claude-opus-5-5`. Tasks: DECOMPOSE, JUDGE, BASELINE, CLASSIFY, GREEK_SUMMARY, GREEK_EXPERT, SPELLING. |
 | `OPENALEX_API_KEY` | (none) | Optional. Raises the daily OpenAlex budget 10x and enables cursor paging. Sent as `Authorization: Bearer`. |
 | `DB_PATH` | `data/cache.sqlite3` | SQLite file (directory is created). |
@@ -149,6 +154,7 @@ All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex o
 | `GET /api/pool` | | Pool members with `cached_papers`, `works_fetched_at`. |
 | `POST /api/pool` | `{author_id: "A..."}` | Fetches profile and papers, adds to pool. |
 | `DELETE /api/pool/{author_id}` | | Removes from pool (cached papers stay). |
+| `PUT /api/authors/{author_id}/elector_type` | `{elector_type: "internal" \| "external" \| null}` | Internal = member of the department; external = anyone else. |
 | `PUT /api/authors/{author_id}/apella` | `{apella_field: str \| null}` | Sets the researcher's APELLA subject (max 500 chars). |
 | `GET /api/disciplines/{id}/experts` | | `{results: [expert]}` (§7.7). |
 | `POST /api/imports?filename=` | raw .xlsx bytes (max 10 MB) | `{import_id}`; parsing is immediate, matching runs in the background. |
@@ -220,6 +226,13 @@ Claude request settings: `client.beta.messages.parse` with a pydantic `output_fo
 (`betas=["server-side-fallback-2026-07-01"]`, `fallbacks="default"`). Refusals, cut-off or
 unparseable answers, auth, rate-limit, API and connection errors all become `LLMError`.
 
+Since the legal criteria were added, scoring also (a) sends the researcher's APELLA subject and
+the criteria text to the judge, which returns `same_scientific_field` and a one-sentence
+`same_field_reason`, and (b) classifies all fetched papers with `llm.classify_in_field` (cheap
+model) against the discipline title and description. Both are stored in the result as
+`legal_inputs` (`in_field_publications`, `in_field_percent`, `same_scientific_field`,
+`same_field_reason`, `apella_used`).
+
 ### 7.4 Ranking runs (`service.start_run`, `_run`, `run_report`)
 
 - `start_run` resolves the author list (given IDs or the whole pool), creates a `runs` row and
@@ -287,11 +300,22 @@ Generation (`experts.generate`, background, 3 in parallel with other work):
    sorted by year, formatted as `Surname I., Surname I., Title, Venue (Year)` (12 authors, then
    "et al.").
 
+Legal path: before writing, `legal.determine` is run with the exact counts, the APELLA subject
+and the elector type; the writer receives `legal.path` (`identity`, `internal_50`,
+`external_candidate`, `not_met` or `type_missing`), the criteria text, and phrases the paragraph
+and its closing sentence for that path. It also returns `same_scientific_field`, stored in the
+stats with `apella_used`. A justification is always written for a marked expert, even when the
+criteria are not met (the path badge then says so).
+
+Marking happens in the discipline's researcher listing (an **Expert** tick on each row); the
+expert's Greek text, statistics, APELLA field and legal path show in that row's details. Marked
+experts that are not in the selected ranking are listed after it ("not scored in this ranking").
+
 Records live in `discipline_experts` with status queued / running / done / error. Hand edits are
 kept until **Regenerate**. A server restart turns queued or running records into errors.
 
 Word export (`export_docx`): heading «Αιτιολόγηση ένταξης εξωτερικών εκλεκτόρων ίδιου γνωστικού
-αντικειμένου»; «Γνωστικό αντικείμενο: «title».»; summary bullets; the introductory paragraph naming
+αντικειμένου» (εσωτερικών when all experts are internal, neither word when mixed); «Γνωστικό αντικείμενο: «title».»; summary bullets; the introductory paragraph naming
 OpenAlex and the current month, with the counting criterion; then per expert «N. Name
 (Institution)», the paragraph and «Ενδεικτικές δημοσιεύσεις:» with bullets. Only `done` experts are
 included, in the order they were marked.
@@ -368,7 +392,7 @@ otherwise the tier default.
 | decompose | `decompose_field` | Opus 5.5 | Once per discipline; quality drives every score. |
 | judge | `judge_match` | Opus 5.5 | The match % and justification. |
 | baseline | `relevance_justification` | Sonnet 5.5 | Rewrites a justification; less reasoning needed. |
-| classify | `classify_in_field` | Haiku 5.5 | Yes/no per paper title, high volume (hundreds of papers per expert). |
+| classify | `classify_in_field` | Haiku 5.5 | Yes/no per paper title, high volume (every ranked researcher and every expert). |
 | greek_summary | `greek_field_summary` | Opus 5.5 | Formal Greek text, once per discipline. |
 | greek_expert | `greek_expert_justification` | Opus 5.5 | Formal Greek text for the committee. |
 | spelling | `latin_spellings` | Haiku 5.5 | Greek-to-Latin name spellings for import matching. |
@@ -377,11 +401,38 @@ Haiku models do not support server-side fallback, so `fallbacks` is sent only fo
 Matching import rows to OpenAlex candidates (`importer.score_candidate`) uses no LLM at all.
 `/api/status` reports the model per task.
 
+### 7.11 Legal criteria for same-subject electors (`app/legal.py`, `rules/elector_rules.md`)
+
+The committee's rules (Greek, in the rules file) are merged with the tool's evidence like this:
+
+| Path | Condition | Evidence used |
+|---|---|---|
+| `identity` | APELLA subject literally identical to the discipline title (internal or external) | `literal_identity`: equal after removing case, accents, quotes and punctuation |
+| `internal_50` | internal, not identical, ≥ 50% of the work in the subject (by exception) | `in_field_percent` from the paper classification |
+| `external_field` | external, not identical, same scientific field and an extensive record | judge's `same_scientific_field` and `in_field_publications ≥ EXTENSIVE_MIN_PAPERS` |
+| `not_met` | none of the above | at most a related-subject elector |
+| `type_missing` | not identical and the elector type is not set | |
+
+The path is computed when shown (`service.legal_for` for rankings, `experts.legal_for` for
+experts), from the stored evidence and the researcher's *current* APELLA subject and type, so
+editing those updates it at once. `stale` is set when the APELLA subject changed after the
+same-field judgment; re-score or regenerate to refresh it. The ranking percentage itself is
+unchanged by the criteria. Importing from the register sets the type to external when unset.
+
+### 7.12 Researcher lists: filter and sort (UI)
+
+The pool, the discipline's researcher listing and the "selected researchers" picker have a
+filter box and a sort menu (default order, surname A–Z, Z–A). Filtering is instant and client-side
+over name, alternative names, current and past affiliations, register data and APELLA subject.
+Text is folded to one spelling: accents removed, Greek transliterated (ου→ou, μπ→b, θ→th, …,
+y→i, ph→f), so «Κοκκόρης», "kokkoris" and "Kokkóris" match each other. Surname sorting uses the
+last word of the name. The listing also has an **Experts only** filter.
+
 ## 8. Data model (SQLite)
 
 | Table | Columns | Notes |
 |---|---|---|
-| `authors` | `id` PK, `profile_json`, `works_fetched_at`, `in_pool` (0/1), `added_at`, `apella_field`, `metadata_json` (register columns from an import) | Every looked-up author; pool membership is a flag. |
+| `authors` | `id` PK, `profile_json`, `works_fetched_at`, `in_pool` (0/1), `added_at`, `apella_field`, `metadata_json` (register columns from an import), `elector_type` (internal / external) | Every looked-up author; pool membership is a flag. |
 | `works` | (`author_id`, `id`) PK, `work_json` | Normalized papers per author; replaced on each fetch. |
 | `embeddings` | (`work_id`, `model`) PK, `vector_json` | Neural vectors only. `work_id` holds `<work id>:<sha1 of text>` so changed text is re-embedded. |
 | `disciplines` | `id` PK, `title`, `description`, `decomposition_json`, `decomposition_key`, `created_at`, `updated_at`, `greek_summary_json`, `greek_summary_key` | |

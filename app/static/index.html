@@ -55,6 +55,11 @@
   .expert { border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin-top:12px; }
   .expert textarea { min-height:170px; font-size:14px; }
   .warn { color:var(--mid); font-weight:600; }
+  .badge.no { background:#fdecea; color:#b3261e; } .badge.unk { background:#eef0f3; color:#555; }
+  .listctl { margin:6px 0 10px; } .listctl input[type=search] { flex:1; padding:6px 9px; font-size:13px; }
+  .listctl select { font-size:13px; padding:5px; } .sorted tr.cut { display:none; }
+  .legal { margin:6px 0; font-size:13px; } .legal ul { margin:4px 0 0 18px; padding:0; }
+  .etype { font-size:13px; padding:3px 5px; }
   .apella { display:flex; gap:6px; align-items:center; margin:6px 0; } .apella input { flex:1; padding:5px 8px; font-size:13px; }
   .cand { display:flex; gap:8px; align-items:flex-start; padding:6px 8px; border:1px solid var(--line); border-radius:7px; margin-bottom:6px; cursor:pointer; }
   .cand:hover { border-color:var(--accent); } .cand.sel { border-color:var(--accent); background:var(--accent-soft); }
@@ -84,7 +89,82 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const color = (v) => v >= 70 ? "var(--ok)" : v >= 40 ? "var(--mid)" : "var(--low)";
 const fmtDate = (t) => t ? new Date(t * 1000).toLocaleString() : "";
-const state = { view: null, disc: null, pool: [], disciplines: [], pollTimer: null, run: null, open: new Set() };
+const state = { view: null, disc: null, pool: [], disciplines: [], pollTimer: null, run: null, open: new Set(), lists: {} };
+
+// ---------- list filter and sort (Greek and Latin spellings, accents ignored) ----------
+const GR = { "ου": "ou", "αυ": "av", "ευ": "ev", "ηυ": "iv", "γγ": "ng", "γκ": "gk", "μπ": "b", "ντ": "nt", "θ": "th", "χ": "ch", "ψ": "ps", "ξ": "x",
+  "α": "a", "β": "v", "γ": "g", "δ": "d", "ε": "e", "ζ": "z", "η": "i", "ι": "i", "κ": "k", "λ": "l", "μ": "m", "ν": "n", "ο": "o",
+  "π": "p", "ρ": "r", "σ": "s", "ς": "s", "τ": "t", "υ": "y", "φ": "f", "ω": "o" };
+const GR_RE = new RegExp(Object.keys(GR).sort((a, b) => b.length - a.length).join("|"), "g");
+function fold(t) {
+  // One spelling for both scripts: "Κοκκόρης" and "Kokkoris" both become "kokkoris".
+  return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(GR_RE, m => GR[m]).replace(/ph/g, "f").replace(/y/g, "i").replace(/mp/g, "b").replace(/[^a-z0-9]+/g, " ").trim();
+}
+function surnameKey(name) { const p = String(name || "").trim().split(/\s+/); return fold(p[p.length - 1] + " " + p.slice(0, -1).join(" ")); }
+function itemAttrs(name, texts, order, expert = false) {
+  return `data-item data-expert="${expert ? 1 : 0}" data-order="${order}" data-sort="${esc(surnameKey(name))}" data-search="${esc(fold([name, ...texts.flat()].filter(Boolean).join(" ")))}"`;
+}
+function listControls(id, defaultLabel, expertsFilter = false) {
+  const st = state.lists[id] || (state.lists[id] = { q: "", sort: "default", experts: false });
+  return `<div class="row listctl" data-list="${id}"><input type="search" placeholder="Filter by name or affiliation (Greek or Latin)" value="${esc(st.q)}">
+    <select><option value="default">${esc(defaultLabel)}</option><option value="name">Surname A–Z</option><option value="name-desc">Surname Z–A</option></select>
+    ${expertsFilter ? `<label class="meta" style="display:flex;gap:4px;align-items:center;white-space:nowrap"><input type="checkbox" data-xonly ${st.experts ? "checked" : ""}> Experts only</label>` : ""}
+    <span class="meta" data-count></span></div>`;
+}
+function bindListControls(id, root) {
+  const box = document.querySelector(`[data-list="${id}"]`); if (!box) return;
+  const st = state.lists[id], [inp, sel] = [box.querySelector("input"), box.querySelector("select")];
+  sel.value = st.sort;
+  inp.oninput = () => { st.q = inp.value; applyList(id, root()); };
+  sel.onchange = () => { st.sort = sel.value; applyList(id, root()); };
+  const xo = box.querySelector("[data-xonly]"); if (xo) xo.onchange = () => { st.experts = xo.checked; applyList(id, root()); };
+  applyList(id, root());
+}
+function applyList(id, root) {
+  const st = state.lists[id], box = document.querySelector(`[data-list="${id}"]`);
+  if (!st || !root) return;
+  const items = [...root.querySelectorAll("[data-item]")];
+  const words = fold(st.q).split(" ").filter(Boolean);
+  let shown = 0;
+  items.forEach(el => { const ok = words.every(w => el.dataset.search.includes(w)) && (!st.experts || el.dataset.expert === "1"); el.hidden = !ok; el.style.display = ok ? "" : "none"; shown += ok; });
+  const key = st.sort === "default" ? (el => +el.dataset.order) : (el => el.dataset.sort);
+  const sorted = [...items].sort((a, b) => { const x = key(a), y = key(b); const c = typeof x === "number" ? x - y : x.localeCompare(y); return st.sort === "name-desc" ? -c : c; });
+  sorted.forEach(el => el.parentNode.appendChild(el));
+  root.classList.toggle("sorted", st.sort !== "default");
+  if (box) box.querySelector("[data-count]").textContent = st.q || st.experts ? `${shown} of ${items.length}` : "";
+}
+
+// ---------- legal criteria for same-subject electors ----------
+const LEGAL_SHORT = { identity: "Same subject: identical APELLA subject", internal_50: "Same subject: internal, ≥50% of work",
+  external_field: "Same subject: external, same field", not_met: "Same-subject criteria not met", type_missing: "Set internal / external" };
+function legalBadge(l) {
+  if (!l) return "";
+  const cls = l.qualifies ? "above" : l.path === "type_missing" ? "unk" : "no";
+  return `<span class="badge ${cls}" title="${esc(l.label)}">${esc(LEGAL_SHORT[l.path])}</span>`;
+}
+function legalDetail(l) {
+  if (!l) return "";
+  const yes = v => v === true ? "yes" : v === false ? "no" : "not judged";
+  return `<div class="legal"><b>Legal criteria:</b> ${esc(l.label)} <span class="meta">(${esc(l.label_el)})</span><ul>
+    <li>Elector type: ${esc(l.elector_type === "internal" ? "internal (member of the department)" : l.elector_type === "external" ? "external" : "not set")}</li>
+    <li>APELLA subject: ${l.apella_field ? "«" + esc(l.apella_field) + "»" + (l.literal_identity ? ", identical to the discipline" : ", not identical to the discipline") : "not entered"}</li>
+    <li>Papers in the discipline: ${l.in_field_publications} (${l.in_field_percent}% of the papers checked)${l.extensive_record ? "" : ` · fewer than ${l.extensive_min_papers}, so not counted as an extensive record`}</li>
+    <li>Same scientific field: ${yes(l.same_scientific_field)}${l.same_field_reason ? " · " + esc(l.same_field_reason) : ""}</li>
+    ${l.stale ? `<li class="warn">The APELLA subject changed after this assessment: re-score or regenerate to update the same-field judgment.</li>` : ""}</ul></div>`;
+}
+function electorSelect(id, value) {
+  return `<select class="etype" data-etype="${esc(id)}" title="Internal: member of the department; external: from another institution or department">
+    <option value="" ${value ? "" : "selected"}>Elector type…</option><option value="internal" ${value === "internal" ? "selected" : ""}>Internal</option><option value="external" ${value === "external" ? "selected" : ""}>External</option></select>`;
+}
+function bindElectorSelects(root, after) {
+  root.querySelectorAll("select[data-etype]").forEach(sel => sel.onchange = async (ev) => {
+    ev.stopPropagation();
+    try { await api(`/api/authors/${sel.dataset.etype}/elector_type`, { method: "PUT", json: { elector_type: sel.value || null } }); const p = state.pool.find(a => a.id === sel.dataset.etype); if (p) p.elector_type = sel.value || null; after && after(); }
+    catch (e) { alertInline(sel.parentNode, e.message); }
+  });
+  root.querySelectorAll("select[data-etype]").forEach(sel => sel.onclick = ev => ev.stopPropagation());
+}
 
 async function api(path, opts = {}) {
   if (opts.json !== undefined) { opts.body = JSON.stringify(opts.json); opts.headers = { "Content-Type": "application/json" }; delete opts.json; }
@@ -160,7 +240,8 @@ async function showDiscipline(id, runId) {
       <div class="choice">
         <label><input type="radio" name="scope" value="all" checked> All researchers in the pool (${state.pool.length})</label>
         <label><input type="radio" name="scope" value="some"> Only selected researchers</label>
-        <div class="picklist" id="pick" hidden>${state.pool.map(a => `<label><input type="checkbox" value="${esc(a.id)}"> ${esc(a.name)} <span class="meta">${esc(a.institutions[0] || "")}</span></label>`).join("") || `<div class="meta">The pool is empty.</div>`}</div>
+        <div id="pickWrap" hidden>${listControls("pick", "In the order added")}
+        <div class="picklist" id="pick">${state.pool.map((a, i) => `<label ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.apella_field], i)}><input type="checkbox" value="${esc(a.id)}"> ${esc(a.name)} <span class="meta">${esc(a.institutions[0] || "")}</span></label>`).join("") || `<div class="meta">The pool is empty.</div>`}</div></div>
       </div>
       <div class="row">
         <button class="btn" id="runBtn" ${state.pool.length ? "" : "disabled"}>Rank</button>
@@ -170,26 +251,16 @@ async function showDiscipline(id, runId) {
       <div class="err" id="runErr"></div>
     </section>
 
-    <section id="runSec" ${d.runs.length ? "" : "hidden"}>
+    <section id="runSec" hidden>
       <div class="spread">
-        <h4 id="runTitle">Ranking</h4>
-        <select id="runPick">${d.runs.map(r => `<option value="${r.id}">${fmtDate(r.created_at)} · ${r.total} researchers · ${esc(r.status)}${r.discipline_key && r.discipline_key !== d.key ? " · older text" : ""}</option>`).join("")}</select>
+        <div><h4 id="runTitle">Ranking</h4><div class="meta">Tick <b>Expert</b> on a researcher to mark them as a subject matter expert of this discipline; a Greek justification following the committee template is written for each, and shown when you open the researcher.</div></div>
+        <div class="row"><button class="btn sec small" id="docxBtn" style="white-space:nowrap" hidden>Download experts (Word)</button>
+        <select id="runPick" ${d.runs.length ? "" : "hidden"}>${d.runs.map(r => `<option value="${r.id}">${fmtDate(r.created_at)} · ${r.total} researchers · ${esc(r.status)}${r.discipline_key && r.discipline_key !== d.key ? " · older text" : ""}</option>`).join("")}</select></div>
       </div>
+      ${listControls("rank", "By score", true)}
       <div id="runBody"></div>
     </section>
 
-    <section id="expSec">
-      <div class="spread">
-        <div><h4>Subject matter experts</h4><div class="meta">Researchers with at least 50% of their total work in this discipline («Τουλάχιστον 50% του συνολικού έργου στο γνωστικό αντικείμενο»). Each gets a justification in Greek, following the committee template.</div></div>
-        <button class="btn sec" id="docxBtn" style="white-space:nowrap">Download Word</button>
-      </div>
-      <div class="row" style="margin-top:10px">
-        <select id="expPick" class="grow"></select>
-        <button class="btn" id="expAdd">Mark as expert</button>
-      </div>
-      <div class="err" id="expErr"></div>
-      <div id="expList"></div>
-    </section>
 
     <section>
       <div class="spread">
@@ -208,64 +279,73 @@ async function showDiscipline(id, runId) {
     catch (e) { $("anErr").textContent = e.message; ev.target.disabled = false; ev.target.textContent = "Generate subareas"; }
   };
   if ($("toPool")) $("toPool").onclick = (e) => { e.preventDefault(); showPool(); };
-  document.querySelectorAll("input[name=scope]").forEach(r => r.onchange = () => $("pick").hidden = r.value !== "some" || !r.checked);
+  document.querySelectorAll("input[name=scope]").forEach(r => r.onchange = () => $("pickWrap").hidden = !document.querySelector("input[name=scope][value=some]").checked);
+  bindListControls("pick", () => $("pick"));
   $("runBtn").onclick = startRun;
   $("runPick").onchange = () => loadRun(+$("runPick").value);
   $("discBtn").onclick = discover;
-  $("expAdd").onclick = async () => {
-    const aid = $("expPick").value; if (!aid) return;
-    $("expErr").textContent = "";
-    try { await api(`/api/disciplines/${d.id}/experts`, { method: "POST", json: { author_id: aid } }); loadExperts(); }
-    catch (e) { $("expErr").textContent = e.message; }
-  };
   $("docxBtn").onclick = () => { window.location.href = `/api/disciplines/${d.id}/experts/export.docx`; };
-  loadExperts();
+  state.run = null; state.experts = {};
   const first = runId || d.runs[0]?.id;
-  if (first) loadRun(first);
+  if (first) await loadRun(first);
+  loadExperts();
 }
 
 // ---------- subject matter experts ----------
 let expTimer = null;
 async function loadExperts() {
   if (expTimer) { clearTimeout(expTimer); expTimer = null; }
-  if (state.view !== "disc" || !$("expList")) return;
+  if (state.view !== "disc" || !$("runBody")) return;
   const did = state.disc.id;
   let list;
-  try { list = (await api(`/api/disciplines/${did}/experts`)).results; } catch (e) { $("expErr").textContent = e.message; return; }
-  if (state.view !== "disc" || state.disc.id !== did || !$("expList")) return;
-  const marked = new Set(list.map(e => e.author_id));
-  $("expPick").innerHTML = `<option value="">Choose a researcher from the pool…</option>` +
-    state.pool.filter(a => !marked.has(a.id)).map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.institutions[0] || a.id)})</option>`).join("");
-  $("docxBtn").style.display = list.some(e => e.status === "done") ? "" : "none";
-  // Keep what the user is typing: skip redraw of cards being edited.
-  const editing = document.activeElement && document.activeElement.closest && document.activeElement.closest(".expert");
-  if (!editing) $("expList").innerHTML = list.length ? list.map((e, i) => expertCard(e, i)).join("") : `<div class="empty">No experts marked yet.</div>`;
-  bindExpertCards(did);
+  try { list = (await api(`/api/disciplines/${did}/experts`)).results; } catch (e) { alertInline($("runSec"), e.message); return; }
+  if (state.view !== "disc" || state.disc.id !== did || !$("runBody")) return;
+  state.experts = Object.fromEntries(list.map((e, i) => [e.author_id, { ...e, order: i }]));
+  $("docxBtn").hidden = !list.some(e => e.status === "done");
+  renderListing();
   if (list.some(e => e.status === "queued" || e.status === "running")) expTimer = setTimeout(loadExperts, 3000);
 }
 
-function expertCard(e, i) {
+function expertPanel(e) {
+  if (!e) return "";
   const a = e.author || {}, st = e.stats;
   const busy = e.status === "queued" || e.status === "running";
-  const pctLine = st ? `<span class="${st.in_field_percent < 50 ? "warn" : ""}">${st.in_field_publications} of ${st.total_publications} papers in this discipline (${st.in_field_percent}%)${st.in_field_percent < 50 ? " · below the 50% requirement" : ""}</span>${st.incomplete ? ` <span class="warn">· only ${st.total_publications} of ${st.openalex_works_count} works fetched</span>` : ""}` : "";
+  const pctLine = st ? `<span class="${st.in_field_percent < 50 ? "warn" : ""}">${st.in_field_publications} of ${st.total_publications} papers in this discipline (${st.in_field_percent}%)${st.in_field_percent < 50 ? " · below 50%" : ""}</span>${st.incomplete ? ` <span class="warn">· only ${st.total_publications} of ${st.openalex_works_count} works fetched</span>` : ""}` : "";
   return `<div class="expert" data-aid="${esc(e.author_id)}">
-    <div class="spread">
-      <div><b>${i + 1}. ${esc(e.heading_name || a.name)}</b>${e.heading_institution ? ` <span class="meta">(${esc(e.heading_institution)})</span>` : ""}
-        <div class="meta">${esc(a.name || "")} · ${esc((a.institutions || [])[0] || "")} ${pctLine ? "· " + pctLine : ""}</div></div>
-      <div class="row"><button class="btn sec small" data-act="regen" ${busy ? "disabled" : ""}>Regenerate</button><button class="btn danger small" data-act="remove">Remove</button></div>
-    </div>
-    <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" data-apella value="${esc(e.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small" data-act="apella">Save</button></div>
+    <div class="spread"><div><b>Subject matter expert</b> ${legalBadge(e.legal)}
+        <div class="meta">${e.heading_name ? esc(e.heading_name) + (e.heading_institution ? " (" + esc(e.heading_institution) + ")" : "") + " · " : ""}${pctLine}</div></div>
+      <div class="row"><button class="btn sec small" data-act="regen" ${busy ? "disabled" : ""}>Regenerate</button></div></div>
+    <div class="apella">${electorSelect(e.author_id, e.elector_type)}<span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" data-apella value="${esc(e.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small" data-act="apella">Save</button></div>
     ${busy ? `<div class="meta">Counting papers in the discipline and writing the Greek justification…</div>` : ""}
     ${e.status === "error" ? `<div class="err">${esc(e.error)}</div>` : ""}
-    ${e.status === "done" ? `
+    ${e.status === "done" ? `${legalDetail(e.legal)}
       <textarea data-text>${esc(e.justification)}</textarea>
       <div class="row" style="margin-top:6px"><button class="btn small" data-act="save">Save text</button>${e.edited ? `<span class="meta">Edited by hand</span>` : ""}</div>
       <div style="margin-top:8px"><b>Ενδεικτικές δημοσιεύσεις:</b><ul class="ev">${e.indicative.map(r => `<li>${r.doi ? `<a href="${esc(r.doi)}" target="_blank" rel="noopener">${esc(r.reference)}</a>` : esc(r.reference)}</li>`).join("")}</ul></div>` : ""}
   </div>`;
 }
 
+function expertChip(e) {
+  if (!e) return "";
+  const st = e.status === "done" ? "" : e.status === "error" ? " · error" : " · writing…";
+  return `<span class="badge above">Expert${st}</span>`;
+}
+
+function expertToggle(aid) {
+  return `<label class="xtoggle meta" onclick="event.stopPropagation()"><input type="checkbox" data-xtoggle="${esc(aid)}" ${state.experts[aid] ? "checked" : ""}> Expert</label>`;
+}
+
+// Marked experts that are not in the ranking shown (e.g. marked under another run).
+function expertOnlyRow(e, n) {
+  const a = e.author || {}, p = state.pool.find(q => q.id === e.author_id) || {};
+  return `<tbody ${itemAttrs(a.name || e.author_id, [e.heading_name, e.heading_institution, a.alternative_names || [], a.institutions || [], e.apella_field], 100000 + n, true)}>
+    <tr class="click" data-id="${esc(e.author_id)}"><td>–</td>
+      <td><b>${esc(a.name || e.author_id)}</b>${expertChip(e)}${legalBadge(e.legal)} ${expertToggle(e.author_id)}<div class="meta">${esc((a.institutions || [])[0] || "")} · not scored in this ranking</div></td><td></td><td></td></tr>
+    <tr class="detail" data-id="${esc(e.author_id)}" ${state.open.has(e.author_id) ? "" : "hidden"}><td></td><td colspan="3">${expertPanel(e)}</td></tr></tbody>`;
+}
+
 function bindExpertCards(did) {
-  $("expList").querySelectorAll(".expert").forEach(card => {
+  $("runBody").querySelectorAll(".expert").forEach(card => {
     const aid = card.dataset.aid;
     card.querySelectorAll("button[data-act]").forEach(b => b.onclick = async () => {
       const act = b.dataset.act; b.disabled = true;
@@ -276,7 +356,7 @@ function bindExpertCards(did) {
         if (act === "apella") { await api(`/api/authors/${aid}/apella`, { method: "PUT", json: { apella_field: card.querySelector("[data-apella]").value } }); b.textContent = "Saved · regenerate to use it"; }
       } catch (e) { alertInline(card, e.message); }
       if (document.activeElement) document.activeElement.blur();
-      if (act !== "apella") loadExperts(); else b.disabled = false;
+      if (act !== "apella") loadExperts(); else { b.disabled = false; loadExperts(); }
     });
   });
 }
@@ -298,19 +378,34 @@ async function loadRun(runId, wasRunning = false) {
   let r;
   try { r = await api(`/api/runs/${runId}`); } catch (e) { $("runBody").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   if (state.view !== "disc" || !$("runBody")) return;
-  $("runSec").hidden = false; $("runPick").value = String(runId);
+  $("runPick").value = String(runId);
   const running = !["done", "failed", "interrupted"].includes(r.status) || r.baseline?.status === "running";
   // When a run finishes, redraw the page so the subareas and run list are current.
   if (wasRunning && !running) { showDiscipline(state.disc.id, runId); return; }
   const opt = $("runPick").selectedOptions[0];
   if (opt) opt.textContent = opt.textContent.replace(/· (queued|running|analyzing discipline)/, "· " + r.status);
-  state.run = r;
-  const b = r.baseline;
-  const pct = r.total ? Math.round(100 * r.done / r.total) : 0;
-  const ok = r.ranking.filter(x => x.status === "done");
-  const errs = r.ranking.filter(x => x.status !== "done");
-  $("runTitle").textContent = running ? "Ranking in progress" : "Ranking";
-  $("runBody").innerHTML = `
+  state.run = r; state.running = running;
+  renderListing();
+  if (running) state.pollTimer = setTimeout(() => loadRun(runId, r.status !== "done"), 2500);
+}
+
+// The researchers listing of a discipline: the selected ranking, plus experts not in it.
+function renderListing() {
+  if (state.view !== "disc" || !$("runBody")) return;
+  // Keep what the user is typing in an expert's text.
+  const ae = document.activeElement;
+  if (ae && $("runBody").contains(ae) && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT" && ae.type === "text")) return;
+  const r = state.run, running = !!state.running, experts = state.experts || {};
+  const runId = r?.id;
+  $("runSec").hidden = !r && !Object.keys(experts).length;
+  const b = r?.baseline;
+  const pct = r?.total ? Math.round(100 * r.done / r.total) : 0;
+  const ok = r ? r.ranking.filter(x => x.status === "done") : [];
+  const errs = r ? r.ranking.filter(x => x.status !== "done") : [];
+  const inRun = new Set(ok.map(x => x.author_id));
+  const extra = Object.values(experts).filter(e => !inRun.has(e.author_id)).sort((p, q) => p.order - q.order);
+  $("runTitle").textContent = running ? "Ranking in progress" : r ? "Researchers" : "Subject matter experts";
+  $("runBody").innerHTML = !r ? `<table>${extra.map(expertOnlyRow).join("")}</table>` : `
     ${running && r.status !== "done" ? `<div class="meta">${esc(r.status === "analyzing discipline" ? "Breaking the discipline into subareas…" : `Scored ${r.done} of ${r.total} researchers…`)}</div><div class="progress"><div style="width:${pct}%"></div></div>` : ""}
     ${b ? `<div class="banner"><b>Baseline: ${esc(b.name)} (${b.overall_percent}%).</b> Researchers at or above this score get a justification of why they are equally or more relevant to the discipline; it does not mention the baseline.
         ${b.status === "running" ? " <i>Writing justifications…</i>" : ""}${b.status === "failed" ? ` <span class="err">Failed: ${esc(b.error)}</span>` : ""}${b.status === "interrupted" ? ` <span class="err">Interrupted by a restart: choose the baseline again to finish.</span>` : ""}
@@ -318,9 +413,9 @@ async function loadRun(runId, wasRunning = false) {
       : (!running && ok.length > 1 ? `<div class="meta" style="margin-bottom:8px">Tip: open a researcher and choose <b>Use as baseline</b> to get relevance justifications for everyone who scores at or above them.</div>` : "")}
     ${r.status === "failed" ? `<div class="err">Run failed: ${esc(r.error)}</div>` : ""}
     ${r.status === "interrupted" ? `<div class="err">This run was interrupted by a server restart; ${r.total - r.done} researchers were not scored.</div>` : ""}
-    ${ok.length ? `<table>
+    ${ok.length || extra.length ? `<table>
       <thead><tr><th>#</th><th>Researcher</th><th>Match</th><th>Subareas</th></tr></thead>
-      <tbody>${ok.map((x, i) => rankRow(x, i, !running && r.status === "done") + (b && x.is_baseline ? `<tr class="cut"><td colspan="4"></td></tr>` : "")).join("")}</tbody></table>` : (running ? "" : `<div class="empty">No results.</div>`)}
+      ${ok.map((x, i) => rankRow(x, i, !running && r.status === "done", b && x.is_baseline)).join("")}${extra.map(expertOnlyRow).join("")}</table>` : (running ? "" : `<div class="empty">No results.</div>`)}
     ${errs.length ? `<div style="margin-top:10px">${errs.map(x => `<div class="err">${esc(x.name)}: ${esc(x.error)}</div>`).join("")}</div>` : ""}
     ${running && r.pending.length ? `<div class="meta" style="margin-top:8px">Waiting: ${r.pending.map(p => esc(p.name)).join(", ")}</div>` : ""}`;
   $("runBody").querySelectorAll("tr.click").forEach(tr => tr.onclick = () => {
@@ -332,38 +427,48 @@ async function loadRun(runId, wasRunning = false) {
     try { await api(`/api/runs/${runId}/baseline`, { method: "POST", json: { author_id: btn.dataset.base } }); loadRun(runId, true); }
     catch (e) { btn.disabled = false; alertInline($("runBody"), e.message); }
   });
-  $("runBody").querySelectorAll("button[data-expert]").forEach(btn => btn.onclick = async (ev) => {
-    ev.stopPropagation(); btn.disabled = true;
-    try { await api(`/api/disciplines/${state.disc.id}/experts`, { method: "POST", json: { author_id: btn.dataset.expert } }); btn.textContent = "Marked as expert"; loadExperts(); $("expSec").scrollIntoView({ behavior: "smooth" }); }
-    catch (e) { btn.disabled = false; alertInline($("runBody"), e.message); }
+  $("runBody").querySelectorAll("input[data-xtoggle]").forEach(cb => cb.onchange = async () => {
+    const aid = cb.dataset.xtoggle, e = experts[aid], did = state.disc.id;
+    try {
+      if (cb.checked) { await api(`/api/disciplines/${did}/experts`, { method: "POST", json: { author_id: aid } }); state.open.add(aid); }
+      else {
+        if (e && e.edited && !window.confirm("Remove this expert? The hand-edited Greek text will be lost.")) { cb.checked = true; return; }
+        await api(`/api/disciplines/${did}/experts/${aid}`, { method: "DELETE" });
+      }
+      loadExperts();
+    } catch (err) { cb.checked = !cb.checked; alertInline($("runBody"), err.message); }
   });
   if ($("clearBase")) $("clearBase").onclick = async () => { await api(`/api/runs/${runId}/baseline`, { method: "POST", json: { author_id: null } }); loadRun(runId); };
-  if (running) state.pollTimer = setTimeout(() => loadRun(runId, r.status !== "done"), 2500);
+  bindExpertCards(state.disc.id);
+  bindListControls("rank", () => $("runBody").querySelector("table"));
+  bindElectorSelects($("runBody"), () => { loadExperts(); if (runId) loadRun(runId); });
 }
 
-function rankRow(x, i, canBase) {
-  const res = x.result, a = res.author;
+function rankRow(x, i, canBase, cut) {
+  const res = x.result, a = res.author, p = state.pool.find(q => q.id === x.author_id) || {}, ex = (state.experts || {})[x.author_id];
   const badge = x.is_baseline ? `<span class="badge base">Baseline</span>` : x.above_baseline ? `<span class="badge above">≥ baseline</span>` : "";
   const rel = x.above_baseline ? `<tr class="rel"><td></td><td colspan="3"><div class="rel-box">${x.baseline_justification ? `<b>Why relevant:</b> ${esc(x.baseline_justification)}`
       : x.baseline_error ? `<span class="err">${esc(x.baseline_error)}</span>` : `<span class="meta">Writing justification…</span>`}</div></td></tr>` : "";
   const top = [...res.subareas].sort((p, q) => q.weight - p.weight);
-  return `<tr class="click" data-id="${esc(x.author_id)}">
+  return `<tbody ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], p.past_institutions || [], p.apella_field, p.register ? [p.register.institution, p.register.department] : [], ex?.heading_name], i, !!ex)}><tr class="click" data-id="${esc(x.author_id)}">
       <td>${i + 1}</td>
-      <td><b>${esc(a.name)}</b>${badge}<div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · click for details</div></td>
+      <td><b>${esc(a.name)}</b>${badge}${expertChip(ex)}${legalBadge(x.legal)} ${expertToggle(x.author_id)}<div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · click for details</div></td>
       <td><span class="pct" style="color:${color(res.overall_percent)}">${res.overall_percent}%</span><div class="bar"><div style="width:${res.overall_percent}%; background:${color(res.overall_percent)}"></div></div></td>
       <td><div class="minibars">${top.map(s => `<div><div class="lbl"><span>${esc(s.name)}</span><span>${s.combined_score}</span></div><div class="bar" style="margin:0"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div></div>`).join("")}</div></td>
     </tr>${rel}
     <tr class="detail" data-id="${esc(x.author_id)}" ${state.open.has(x.author_id) ? "" : "hidden"}><td></td><td colspan="3">
       <p style="margin:0 0 6px">${esc(res.overall_justification)}</p>
+      ${legalDetail(x.legal)}
+      <div class="row" style="margin:4px 0 8px"><span class="meta">Elector type:</span>${electorSelect(x.author_id, p.elector_type)}<span class="meta">Set the APELLA subject in the researcher pool.</span></div>
       ${res.subareas.map(s => `<div class="sa"><div class="spread"><b>${esc(s.name)}</b><span><b>${s.combined_score}%</b> <span class="meta">Claude ${s.ai_score} · similarity ${s.similarity_score} · weight ${Math.round(s.weight * 100)}%</span></span></div>
         <div>${esc(s.justification)}</div>
         ${s.evidence.length ? `<ul class="ev">${s.evidence.map(e => `<li>${e.doi ? `<a href="${esc(e.doi)}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)} (${esc(e.year)})</li>`).join("")}</ul>` : ""}</div>`).join("")}
       <div class="row" style="margin-top:8px">
         ${canBase && !x.is_baseline ? `<button class="btn sec small" data-base="${esc(x.author_id)}">Use as baseline</button> <span class="meta">Everyone scoring ${res.overall_percent}% or more gets a relevance justification.</span>` : ""}
-        <button class="btn sec small" data-expert="${esc(x.author_id)}">Mark as subject matter expert</button>
       </div>
       <div class="meta" style="margin-top:6px">Score per subarea = ${Math.round(res.method.ai_weight * 100)}% Claude + ${Math.round((1 - res.method.ai_weight) * 100)}% text similarity (${esc(res.method.similarity_backend)}); overall weighted by subarea. Papers ${esc(res.cache?.source || "")} ${fmtDate(res.cache?.fetched_at)}.</div>
-    </td></tr>`;
+      ${ex ? `<div style="margin-top:10px">${expertPanel(ex)}</div>` : ""}
+    </td></tr>${cut ? `<tr class="cut"><td colspan="4"></td></tr>` : ""}</tbody>`;
 }
 
 async function discover() {
@@ -410,10 +515,11 @@ async function showPool() {
     </section>
     <section>
       <h4>In the pool (${state.pool.length})</h4>
-      ${state.pool.length ? `<table><thead><tr><th>Researcher</th><th>Papers</th><th>Fetched</th><th></th></tr></thead><tbody>${state.pool.map(a => `
-        <tr><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
+      ${state.pool.length ? listControls("pool", "In the order added") : ""}
+      ${state.pool.length ? `<table id="poolTable"><thead><tr><th>Researcher</th><th>Papers</th><th>Fetched</th><th></th></tr></thead><tbody>${state.pool.map((a, i) => `
+        <tr ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.past_institutions || [], a.apella_field, a.register ? [a.register.institution, a.register.department, a.register.surname, a.register.first_name] : []], i)}><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
           ${a.register ? `<div class="meta">Register: ${esc([a.register.rank, a.register.department, a.register.institution, a.register.apella_code ? "ΑΠΕΛΛΑ " + a.register.apella_code : ""].filter(Boolean).join(" · "))}</div>` : ""}
-          <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" data-apella="${esc(a.id)}" value="${esc(a.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small" data-apsave="${esc(a.id)}">Save</button></div></td>
+          <div class="apella">${electorSelect(a.id, a.elector_type)}<span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" data-apella="${esc(a.id)}" value="${esc(a.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small" data-apsave="${esc(a.id)}">Save</button></div></td>
           <td>${a.cached_papers}</td><td class="meta">${fmtDate(a.works_fetched_at)}</td>
           <td><button class="btn danger small" data-rm="${esc(a.id)}">Remove</button></td></tr>`).join("")}</tbody></table>`
         : `<div class="empty">No researchers yet. Search above, or open a discipline and use Find researchers.</div>`}
@@ -461,6 +567,7 @@ async function showPool() {
     catch (e) { alertInline(b.closest("td"), e.message); }
   });
   document.querySelectorAll("button[data-rm]").forEach(b => b.onclick = async () => { await api(`/api/pool/${b.dataset.rm}`, { method: "DELETE" }); showPool(); });
+  if ($("poolTable")) { bindListControls("pool", () => $("poolTable").tBodies[0]); bindElectorSelects($("poolTable")); }
 }
 
 // ---------- import review ----------

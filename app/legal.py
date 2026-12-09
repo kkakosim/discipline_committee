@@ -1,0 +1,68 @@
+"""Which legal path, if any, makes a researcher an elector of the same subject (ίδιου γνωστικού αντικειμένου).
+
+The criteria text lives in rules/elector_rules.md (ELECTOR_RULES_PATH). The paths it allows:
+- identity:        the APELLA subject is literally the discipline's subject (internal or external);
+- internal_50:     internal, not identical, but at least 50% of the work is in the subject (by exception);
+- external_field:  external, not identical, but the subject belongs to the same scientific field and the
+                   published record in the subject is extensive (EXTENSIVE_MIN_PAPERS in-field papers).
+Anything else is 'not_met' (a related-subject elector at most). Missing inputs give 'type_missing'.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from .config import settings
+
+LABELS = {
+    "identity": "Same subject: literal identity with the APELLA subject",
+    "internal_50": "Internal, by exception: at least 50% of the work in the subject",
+    "external_field": "External: same scientific field and extensive work in the subject",
+    "not_met": "Criteria for the same subject not met",
+    "type_missing": "Set internal or external to check the criteria",
+}
+LABELS_EL = {
+    "identity": "Γραμματολογική ταύτιση γνωστικού αντικειμένου",
+    "internal_50": "Εσωτερικός, κατ’ εξαίρεση: τουλάχιστον 50% του έργου στο γνωστικό αντικείμενο",
+    "external_field": "Εξωτερικός: ίδιο επιστημονικό πεδίο και εκτενές έργο στο γνωστικό αντικείμενο",
+    "not_met": "Δεν πληρούνται οι προϋποθέσεις ίδιου γνωστικού αντικειμένου",
+    "type_missing": "Δεν έχει οριστεί αν είναι εσωτερικός ή εξωτερικός",
+}
+
+
+def norm_subject(s: str | None) -> str:
+    """Case, accents, quotes, punctuation and spacing do not break a literal identity."""
+    s = unicodedata.normalize("NFD", str(s or ""))
+    s = "".join(c for c in s if unicodedata.category(c) != "Mn").lower()
+    s = s.replace("&", " και ")
+    s = re.sub(r"[^\w]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def literal_identity(apella: str | None, discipline_title: str) -> bool:
+    a = norm_subject(apella)
+    return bool(a) and a == norm_subject(discipline_title)
+
+
+def determine(elector_type: str | None, apella: str | None, discipline_title: str,
+              in_field_publications: int | None, in_field_percent: float | None,
+              same_scientific_field: bool | None) -> dict:
+    """The legal path, with the facts behind it. Counts come from the paper classification."""
+    identity = literal_identity(apella, discipline_title)
+    extensive = in_field_publications is not None and in_field_publications >= settings.extensive_min_papers
+    if identity:
+        path = "identity"
+    elif elector_type == "internal":
+        path = "internal_50" if (in_field_percent or 0) >= 50 else "not_met"
+    elif elector_type == "external":
+        path = "external_field" if (same_scientific_field and extensive) else "not_met"
+    else:
+        path = "type_missing"
+    return {
+        "path": path, "label": LABELS[path], "label_el": LABELS_EL[path],
+        "qualifies": path in ("identity", "internal_50", "external_field"),
+        "elector_type": elector_type or None, "apella_field": apella or None, "literal_identity": identity,
+        "in_field_publications": in_field_publications, "in_field_percent": in_field_percent,
+        "extensive_record": extensive, "extensive_min_papers": settings.extensive_min_papers,
+        "same_scientific_field": same_scientific_field,
+    }

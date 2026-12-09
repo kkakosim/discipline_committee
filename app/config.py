@@ -33,6 +33,19 @@ class Settings:
     max_works_per_author: int = int(_float("MAX_WORKS_PER_AUTHOR", 1000))
     embedding_model: str = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
     ai_weight: float = min(1.0, max(0.0, _float("AI_WEIGHT", 0.6)))
+    # Legal criteria for same-subject electors (text sent to Claude), and the number of in-field papers
+    # counted as an "extensive published record" (εκτενές δημοσιευμένο έργο); the law gives no number.
+    elector_rules_path: str = os.getenv("ELECTOR_RULES_PATH", "rules/elector_rules.md")
+    extensive_min_papers: int = int(_float("EXTENSIVE_MIN_PAPERS", 10))
+
+    def elector_rules(self) -> str:
+        """The rules text without <!-- comments -->, or "" if the file is missing."""
+        try:
+            text = open(self.elector_rules_path, encoding="utf-8").read()
+        except OSError:
+            return ""
+        import re
+        return re.sub(r"<!--.*?-->", "", text, flags=re.S).strip()
 
     def model_for(self, task: str) -> str:
         """Model for one task. MODEL_<TASK> in the environment overrides the default tier."""
