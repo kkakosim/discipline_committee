@@ -116,16 +116,21 @@ All are read once at import time from the environment or `.env`.
 |---|---|---|
 | `ANTHROPIC_API_KEY` | (none) | Claude API key. Required for decomposition and scoring. |
 | `ANTHROPIC_WORKSPACE_ID` | (none) | Needed only when the key is not scoped to a workspace; sent as the `anthropic-workspace-id` header. |
-| `CLAUDE_MODEL` | `claude-opus-5-5` | Strong tier: decomposition, judging, Greek texts. |
-| `CLAUDE_MODEL_MID` | `claude-sonnet-5-5` | Mid tier: baseline justifications. |
-| `CLAUDE_MODEL_FAST` | `claude-haiku-5-5` | Cheap tier: Latin spellings of Greek names, paper-in-field classification. |
+| `CLAUDE_MODEL` | `claude-opus-5-5` | Strong tier: decomposition, the review of selected scorings, Greek texts. |
+| `CLAUDE_MODEL_MID` | `claude-sonnet-5-5` | Mid tier: first-pass scoring (judge), formal-title match, baseline justifications. |
+| `CLAUDE_MODEL_FAST` | `claude-haiku-5-5` | Cheap tier: Latin spellings of Greek names, paper-in-field classification, screening profiles. |
+| `REVIEW_MODE` | `selected` | Tiered scoring (§7.16): `selected` (top of the ranking, borderline scores, decisive same-field verdicts), `all`, or `off` (single tier). Opus only: `MODEL_JUDGE=claude-opus-5-5` and `REVIEW_MODE=off`. |
+| `REVIEW_TOP_N`, `REVIEW_THRESHOLD`, `REVIEW_BAND` | `5`, `50`, `10` | The review covers the top N by combined score and subarea scores within BAND points of THRESHOLD. |
+| `SCREEN_MIN_SIMILARITY`, `SCREEN_MIN_FORMAL`, `SCREEN_MIN_KEEP` | `40`, `60`, `10` | Screening stage 0 (§7.17): pass with paper similarity ≥ the first or formal-title match ≥ the second; at least MIN_KEEP pass. |
+| `SCREEN_AI`, `SCREEN_AI_MIN` | `on`, `40` | Screening stage 1 (cheap model on profiles) and the rating needed to be suggested. |
+| `SCREEN_REQUIRED_ABOVE` | `40` | A pool larger than this cannot be ranked as a whole: screen it and confirm a shortlist, or select researchers. |
 | `ELECTOR_RULES_PATH` | `rules/elector_rules.md` | Legal criteria for same-subject electors (Greek text, `<!-- -->` comments stripped), sent to Claude for judging and Greek texts (§7.11). Editing it changes the discipline key, so rankings re-score. |
 | `LEGAL_SHARE_BASIS` | `broad` (Kosta's choice, 2026-12-09) | Papers counted for the 50% share and the extensive record: `core` (strict) or `broad` (core + adjacent). Part of the discipline key. |
 | `EXTENSIVE_MIN_PAPERS` | `10` | In-field papers that count as an "extensive published record" for the external path (a guess; the law gives no number). |
 | `WEIGHT_FORMAL`, `WEIGHT_SUBAREAS`, `WEIGHT_ARTICLES` | `0.5`, `0.3`, `0.2` | Default balance of the combined score for disciplines whose balance was never set (normalized to sum 1). |
 | `MODEL_FORMAL` | empty | Override for the formal-subject match (default Sonnet 5.5). |
 | `ADMIN_PASSWORD` | empty | Password for changes (§7.13). Empty: everything open (local use only). |
-| `MODEL_<TASK>` | empty | Per-task override, e.g. `MODEL_CLASSIFY=claude-opus-5-5`. Tasks: DECOMPOSE, JUDGE, BASELINE, CLASSIFY, GREEK_SUMMARY, GREEK_EXPERT, SPELLING. |
+| `MODEL_<TASK>` | empty | Per-task override, e.g. `MODEL_CLASSIFY=claude-opus-5-5`. Tasks: DECOMPOSE, SCREEN, JUDGE, REVIEW, FORMAL, BASELINE, CLASSIFY, GREEK_SUMMARY, GREEK_EXPERT, SPELLING. |
 | `OPENALEX_API_KEY` | (none) | Optional. Raises the daily OpenAlex budget 10x and enables cursor paging. Sent as `Authorization: Bearer`. |
 | `DB_PATH` | `data/cache.sqlite3` | SQLite file (directory is created). |
 | `CACHE_MAX_AGE_DAYS` | `30` | Papers older than this are re-fetched on next use. |
@@ -152,7 +157,11 @@ All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex o
 | `DELETE /api/disciplines/{id}` | | Deletes it with its runs and results. |
 | `POST /api/disciplines/{id}/analyze` | | Generates (or returns cached) subareas. |
 | `GET /api/disciplines/{id}/discover` | `since_years` (1-50, default 10), `limit` (1-50, default 25) | Suggested OpenAlex authors with `matching_papers`, `in_pool`. |
-| `POST /api/disciplines/{id}/runs` | `{author_ids?: ["A..."], force_refresh?: bool}` | `{run_id}`. Empty or missing `author_ids` means the whole pool. |
+| `POST /api/disciplines/{id}/runs` | `{author_ids?: ["A..."], refetch_papers?, rescore?, batch?: bool}` | `{run_id}`. Empty or missing `author_ids`: the confirmed shortlist, else the whole pool if it has at most `SCREEN_REQUIRED_ABOVE` researchers (else 404 asking for a screening). `batch`: overnight half-price run (§7.16). |
+| `POST /api/disciplines/{id}/runs/estimate` | same as a run | Counts and rough cost, with `reviews`, `review_usd`, `judge_model`, `review_model`, `per_researcher {opus_only, sonnet_only, review_one, rest}`. |
+| `GET /api/disciplines/{id}/screen` | | Latest screening (`rows`, `counts`, `shortlist`, `screened_at`, `current`), `pool`, `not_screened`, `running`, `estimate`. |
+| `POST /api/disciplines/{id}/screen` | | Starts a screening in the background (§7.17). |
+| `PUT /api/disciplines/{id}/shortlist` | `{author_ids: [...] \| null}` | Confirms the shortlist (null drops it). |
 | `GET /api/runs/{run_id}` | | Status, `total`, `done`, `ranking` (sorted by overall %, errors last), `pending`, `baseline` (or null). With a baseline, ranking entries carry `is_baseline`, `above_baseline`, and when written `baseline_justification` or `baseline_error`. |
 | `POST /api/runs/{run_id}/baseline` | `{author_id: "A..." \| null}` | Sets the baseline (starts writing justifications in the background) or clears it with `null`. 404 if the run is unfinished or the researcher has no score in it. |
 | `GET /api/authors/search?q=&institution=` | name in Greek or Latin script (either order), ORCID iD or OpenAlex ID (min 3 chars); optional institution | `{variants, institution_en, results}`: up to 5 candidates scored like the import (§7.8.1), with `match_score`, `institution_match`, `suggested`, `top_works`, `in_pool`. |
@@ -406,7 +415,10 @@ otherwise the tier default.
 | Task | Function | Default model | Why |
 |---|---|---|---|
 | decompose | `decompose_field` | Opus 5.5 | Once per discipline; quality drives every score. |
-| judge | `judge_match` | Opus 5.5 | The match % and justification. |
+| screen | `screen_profiles` | Haiku 5.5 | Relevance of short profiles when screening a pool (§7.17). |
+| judge | `judge_request` / `judge_match` | Sonnet 5.5 | First-pass match % and justification (§7.16). |
+| review | `review_request` | Opus 5.5 | Checks and refines selected first-pass scorings (§7.16). |
+| formal | `formal_subject_match` | Sonnet 5.5 | APELLA subject vs discipline title. |
 | baseline | `relevance_justification` | Sonnet 5.5 | Rewrites a justification; less reasoning needed. |
 | classify | `classify_in_field` | Haiku 5.5 | Yes/no per paper title, high volume (every ranked researcher and every expert). |
 | greek_summary | `greek_field_summary` | Opus 5.5 | Formal Greek text, once per discipline. |
@@ -506,6 +518,49 @@ score; its cut line shows only when sorting by subareas.
 - The judge receives each paper once (subareas list their most similar paper ids), about a third
   less input than sending papers per subarea.
 
+### 7.16 Tiered scoring and overnight batches
+
+- **Tiers.** Sonnet (`judge`) scores every researcher. Then Opus (`review`) checks selected
+  scorings: the top `REVIEW_TOP_N` of the ranking by combined score, subarea scores within
+  `REVIEW_BAND` points of `REVIEW_THRESHOLD`, and researchers without an APELLA subject whose record
+  is extensive (there the judge's same-field verdict decides the external path). The reviewer sees
+  the first assessment, the publication profile and the titles of the papers most similar to each
+  subarea (stored with the result as `digest`), not the abstracts, so it costs about half a judge
+  call. It returns corrected scores, justifications and same-field verdict plus a `review_note`;
+  `service.apply_review` keeps the first pass under `result.review.first_pass`. A failed review
+  leaves the first pass and sets `review_error`.
+- Results scored by Opus before tiering count as reviewed. The discipline key keeps
+  `CLAUDE_MODEL` (not the judge model), so those results stay reusable.
+- The 50% article share and the paper counts come from the paper classifier (Haiku), not the
+  judge, so the review does not change them.
+- **Overnight (batch).** The ranking option sends all judge and classification requests as one
+  Message Batch (half price; usually under an hour, at most 24 h), then the reviews as a second
+  batch. The prepared state is saved in `runs.batch_json`, so a restart resumes waiting
+  (`service.resume_batch_runs`). Formal-title matches run directly (cached, few).
+- **Usage log.** Every call's tokens go to the `usage` table (task, model, batch flag, optional tag),
+  for real cost figures. `scripts/compare_judges.py <discipline id> [ids]` scores a few researchers
+  with Sonnet, with Opus and with Sonnet + Opus review, and prints scores and cost per researcher
+  (spends real money; saves no results).
+
+### 7.17 Screening a large pool (`app/screening.py`)
+
+Rankings should not run Claude over a whole large pool. A screening builds a shortlist per discipline:
+
+1. **Stage 0, free.** For each pool member: the similarity of their stored papers to the subareas
+   (the embedding measure of §7.3, computed locally) and the cached formal-title match. Pass if
+   similarity ≥ `SCREEN_MIN_SIMILARITY`, formal ≥ `SCREEN_MIN_FORMAL`, or already an expert; at least
+   `SCREEN_MIN_KEEP` pass (best similarity). New APELLA subjects get a formal match (Sonnet, cached).
+2. **Stage 1, Haiku on profiles.** Only stage-0 passers, 20 per call: APELLA subject, top topics,
+   top keywords, ten most cited titles (no abstracts). Rating 0-100 and a short reason. Ratings are
+   kept and reused while the discipline text is unchanged. `SCREEN_AI=off` skips this stage.
+3. **Stage 2, the user.** Suggested researchers (passed stage 0 and rated ≥ `SCREEN_AI_MIN`, or formal
+   ≥ `SCREEN_MIN_FORMAL`, or experts) are pre-ticked; the user adjusts and confirms the shortlist.
+
+Rankings without explicit researchers, and **Re-score all**, then cover only the shortlist. A pool
+above `SCREEN_REQUIRED_ABOVE` cannot be ranked as a whole without one. The UI shows the funnel
+counts (pool → stage 0 → rated → suggested → selected) and the cost of a screening (cents for
+hundreds of researchers). Stored in `disciplines.screen_json`.
+
 ## 8. Data model (SQLite)
 
 | Table | Columns | Notes |
@@ -513,8 +568,9 @@ score; its cut line shows only when sorting by subareas.
 | `authors` | `id` PK, `profile_json`, `works_fetched_at`, `in_pool` (0/1), `added_at`, `apella_field`, `metadata_json` (register columns from an import), `elector_type` (legacy, cleared by the migration) | Every looked-up author; pool membership is a flag. |
 | `works` | (`author_id`, `id`) PK, `work_json` | Normalized papers per author; replaced on each fetch. |
 | `embeddings` | (`work_id`, `model`) PK, `vector_json` | Neural vectors only. `work_id` holds `<work id>:<sha1 of text>` so changed text is re-embedded. |
-| `disciplines` | `id` PK, `title`, `description`, `decomposition_json`, `decomposition_key`, `created_at`, `updated_at`, `greek_summary_json`, `greek_summary_key`, `weights_json` (combined-score balance) | |
-| `runs` | `id` PK, `discipline_id`, `discipline_key`, `author_ids_json`, `status`, `error`, `created_at`, `finished_at`, `baseline_author_id`, `baseline_status`, `baseline_error` | Baseline columns are added by migration. |
+| `disciplines` | `id` PK, `title`, `description`, `decomposition_json`, `decomposition_key`, `created_at`, `updated_at`, `greek_summary_json`, `greek_summary_key`, `weights_json` (combined-score balance), `screen_json` (latest screening and the confirmed shortlist) | |
+| `runs` | `id` PK, `discipline_id`, `discipline_key`, `author_ids_json`, `status`, `error`, `created_at`, `finished_at`, `baseline_author_id`, `baseline_status`, `baseline_error`, `batch_json` (phase, batch id, prepared state of a batch run), `options_json` | Added columns come by migration. |
+| `usage` | `id` PK, `created_at`, `task`, `model`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `batch`, `tag` | Token usage of every Claude call. |
 | `discipline_experts` | (`discipline_id`, `author_id`) PK, `status`, `error`, `stats_json`, `heading_name`, `heading_institution`, `justification`, `indicative_json`, `edited`, `created_at`, `updated_at` | Subject matter experts per discipline. |
 | `discipline_members` | (`discipline_id`, `author_id`) PK, `elector_type` | Internal / external per discipline. A one-time migration copied the old global value to every discipline the researcher appeared in (a ranking or the expert list). |
 | `formal_matches` | (`discipline_id`, `text_key`, `apella_norm`) PK, `score`, `reason`, `created_at` | Cached formal-subject matches; `text_key` hashes the discipline text, rules and model. |
@@ -530,11 +586,13 @@ also exist.
 A result (`result_json`) has: `author`, `overall_percent`, `overall_justification`,
 `subareas[] {name, weight, ai_score, similarity_score, combined_score, justification,
 evidence[] {id, title, year, doi}}`, `method {model, similarity_backend, ai_weight,
-papers_considered}`, `cache {source, fetched_at}`.
+papers_considered}`, `cache {source, fetched_at}`, `digest {subarea: [[id, title, year]]}`,
+`review {model, note, reasons, first_pass, reviewed_at}` or `review_error`, `legal_inputs`,
+`scored_at`, `works_fingerprint`.
 
 ## 9. Testing
 
-- `python -m pytest -q` runs 9 offline tests. OpenAlex functions are monkeypatched; Claude is
+- `python -m pytest -q` runs 17 offline tests. OpenAlex functions are monkeypatched; Claude is
   replaced by a real `anthropic.Anthropic` client over an `httpx2.MockTransport` (the SDK uses
   `httpx2`, not `httpx`), so the request shape (model, effort, fallbacks, JSON schema) is checked.
 - Covered: discipline CRUD, pool add/remove, whole-pool and subset runs, result reuse, re-scoring

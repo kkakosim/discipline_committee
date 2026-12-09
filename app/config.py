@@ -14,11 +14,11 @@ def _float(name: str, default: float) -> float:
         return default
 
 
-# Light, high-volume tasks run on the fast, cheap model; short writing on the mid model;
-# everything else on CLAUDE_MODEL.
-FAST_TASKS = {"spelling", "classify"}
-MID_TASKS = {"baseline", "formal"}
-TASKS = ["decompose", "judge", "formal", "baseline", "classify", "greek_summary", "greek_expert", "spelling"]
+# Light, high-volume tasks run on the fast, cheap model; short writing and the first-pass scoring on the mid model;
+# everything else (including the review of selected scorings) on CLAUDE_MODEL.
+FAST_TASKS = {"spelling", "classify", "screen"}
+MID_TASKS = {"baseline", "formal", "judge"}
+TASKS = ["decompose", "screen", "judge", "review", "formal", "baseline", "classify", "greek_summary", "greek_expert", "spelling"]
 
 
 @dataclass(frozen=True)
@@ -44,6 +44,25 @@ class Settings:
     weight_subareas: float = max(0.0, _float("WEIGHT_SUBAREAS", 0.3))
     weight_articles: float = max(0.0, _float("WEIGHT_ARTICLES", 0.2))
     legal_share_basis: str = os.getenv("LEGAL_SHARE_BASIS", "broad").strip().lower()
+    # Tiered scoring: the judge (MODEL_JUDGE, Sonnet by default) scores everyone; the review model (MODEL_REVIEW,
+    # Opus by default) then checks and refines some scorings. REVIEW_MODE: "selected" (the top REVIEW_TOP_N of a
+    # ranking, scores within REVIEW_BAND points of REVIEW_THRESHOLD, and cases where the judge's same-field verdict
+    # decides the legal path), "all", or "off" (single tier). Opus only: MODEL_JUDGE=claude-opus-5-5, REVIEW_MODE=off.
+    review_mode: str = os.getenv("REVIEW_MODE", "selected").strip().lower()
+    review_top_n: int = int(_float("REVIEW_TOP_N", 5))
+    review_band: float = _float("REVIEW_BAND", 10)
+    review_threshold: float = _float("REVIEW_THRESHOLD", 50)
+    # Screening a large pool before a ranking (see docs/SPECIFICATION.md, screening). Stage 0 (free): a researcher
+    # passes with a paper similarity of at least SCREEN_MIN_SIMILARITY or a formal-title match of at least
+    # SCREEN_MIN_FORMAL; at least SCREEN_MIN_KEEP pass (the best by similarity). Stage 1 (Haiku, profiles only):
+    # suggested when its relevance is at least SCREEN_AI_MIN. SCREEN_AI=off skips stage 1.
+    screen_min_similarity: float = _float("SCREEN_MIN_SIMILARITY", 40)
+    screen_min_formal: float = _float("SCREEN_MIN_FORMAL", 60)
+    screen_min_keep: int = int(_float("SCREEN_MIN_KEEP", 10))
+    screen_ai: bool = os.getenv("SCREEN_AI", "on").strip().lower() not in ("off", "0", "false", "no")
+    screen_ai_min: float = _float("SCREEN_AI_MIN", 40)
+    # A ranking of the whole pool needs a confirmed shortlist once the pool is larger than this.
+    screen_required_above: int = int(_float("SCREEN_REQUIRED_ABOVE", 40))
 
     def elector_rules(self) -> str:
         """The rules text without <!-- comments -->, or "" if the file is missing."""

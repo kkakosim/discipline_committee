@@ -64,6 +64,17 @@ CREATE TABLE IF NOT EXISTS results (
 );
 CREATE INDEX IF NOT EXISTS results_lookup ON results (discipline_key, author_id, status);
 CREATE INDEX IF NOT EXISTS results_run ON results (run_id);
+CREATE TABLE IF NOT EXISTS usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at REAL NOT NULL,
+    task TEXT NOT NULL,
+    model TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    batch INTEGER NOT NULL DEFAULT 0,
+    tag TEXT
+);
 CREATE TABLE IF NOT EXISTS discipline_experts (
     discipline_id INTEGER NOT NULL,
     author_id TEXT NOT NULL,
@@ -162,14 +173,15 @@ def connect():
                                  "VALUES (?, ?, ?)", (did, aid, kind))
                 conn.execute("UPDATE authors SET elector_type = NULL WHERE id = ?", (aid,))
             d_cols = {r[1] for r in conn.execute("PRAGMA table_info(disciplines)")}
-            for col in ("greek_summary_json TEXT", "greek_summary_key TEXT", "weights_json TEXT"):
+            for col in ("greek_summary_json TEXT", "greek_summary_key TEXT", "weights_json TEXT", "screen_json TEXT"):
                 if col.split()[0] not in d_cols:
                     conn.execute(f"ALTER TABLE disciplines ADD COLUMN {col}")
             e_cols = {r[1] for r in conn.execute("PRAGMA table_info(discipline_experts)")}
             if "inputs_key" not in e_cols:  # what the Greek text was written from; differs -> outdated
                 conn.execute("ALTER TABLE discipline_experts ADD COLUMN inputs_key TEXT")
             run_cols = {r[1] for r in conn.execute("PRAGMA table_info(runs)")}
-            for col in ("baseline_author_id TEXT", "baseline_status TEXT", "baseline_error TEXT"):
+            for col in ("baseline_author_id TEXT", "baseline_status TEXT", "baseline_error TEXT", "batch_json TEXT",
+                        "options_json TEXT"):
                 if col.split()[0] not in run_cols:
                     conn.execute(f"ALTER TABLE runs ADD COLUMN {col}")
             conn.commit()
@@ -320,6 +332,17 @@ def set_weights(did: int, weights: dict | None) -> None:
         c.execute("UPDATE disciplines SET weights_json = ? WHERE id = ?", (json.dumps(weights) if weights else None, did))
 
 
+def save_screen(did: int, screen: dict | None) -> None:
+    with connect() as c:
+        c.execute("UPDATE disciplines SET screen_json = ? WHERE id = ?", (json.dumps(screen) if screen else None, did))
+
+
+def get_screen(did: int) -> dict | None:
+    with connect() as c:
+        row = c.execute("SELECT screen_json FROM disciplines WHERE id = ?", (did,)).fetchone()
+    return json.loads(row[0]) if row and row[0] else None
+
+
 def create_discipline(title: str, description: str) -> dict:
     now = time.time()
     with connect() as c:
@@ -440,6 +463,35 @@ def save_result(run_id: int | None, did: int, key: str, author_id: str, result: 
              result.get("overall_percent") if result else None,
              json.dumps(result) if result else None, error, time.time()),
         )
+
+
+def update_result(run_id: int, author_id: str, result: dict) -> None:
+    """Replace a run's stored result for one researcher (after a review)."""
+    with connect() as c:
+        c.execute("UPDATE results SET overall_percent = ?, result_json = ? WHERE run_id = ? AND author_id = ? AND status = 'done'",
+                  (result.get("overall_percent"), json.dumps(result), run_id, author_id))
+
+
+# ---------- token usage (for cost reports) ----------
+
+def log_usage(task: str, model: str, input_tokens: int, output_tokens: int, cache_read: int = 0, batch: bool = False,
+              tag: str | None = None) -> None:
+    with connect() as c:
+        c.execute("INSERT INTO usage (created_at, task, model, input_tokens, output_tokens, cache_read_tokens, batch, tag) "
+                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                  (time.time(), task, model, input_tokens, output_tokens, cache_read, int(batch), tag))
+
+
+def usage_rows(since: float = 0, tag: str | None = None) -> list[dict]:
+    q = "SELECT task, model, input_tokens, output_tokens, cache_read_tokens, batch, tag, created_at FROM usage WHERE created_at >= ?"
+    args: list = [since]
+    if tag is not None:
+        q += " AND tag = ?"
+        args.append(tag)
+    with connect() as c:
+        rows = c.execute(q, args).fetchall()
+    return [dict(zip(("task", "model", "input_tokens", "output_tokens", "cache_read_tokens", "batch", "tag", "created_at"), r))
+            for r in rows]
 
 
 # ---------- baseline justifications ----------

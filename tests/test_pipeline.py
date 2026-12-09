@@ -35,6 +35,7 @@ JUDGE = {"subareas": [
 
 
 calls_by_kind = {"decompose": 0, "judge": 0}
+REVIEW_SCORE = [None]  # None: the review confirms the judge's scores
 BASELINE_TEXT = ["Strong, sustained work on robot learning that meets the level the committee requires."]
 
 
@@ -50,6 +51,9 @@ def fake_claude(requests_seen):
                              "department_en": ""} for r in rows]}
         elif content.startswith("<discipline_title>"):
             out = {"relation": "same_field", "core_coverage": 42, "reason": "Machine learning overlaps robot learning."}
+        elif "<profiles>" in content:
+            profs = json.loads(content.split("<profiles>\n", 1)[1].rsplit("\n</profiles>", 1)[0])
+            out = {"researchers": [{"id": p["id"], "relevance": 70, "reason": "Robotics topics."} for p in profs]}
         elif "<papers>" in content:
             out = {"papers": [{"id": "W1", "verdict": "core"}, {"id": "W2", "verdict": "adjacent"}, {"id": "W999", "verdict": "core"}]}
         elif content.startswith("<title>"):
@@ -58,6 +62,11 @@ def fake_claude(requests_seen):
             assert "Ρομποτική" in content or "apella_field" in content
             out = {"same_scientific_field": True, "heading_name": "Lovelace Ada", "heading_institution": "Uni",
                    "justification": "Στο OpenAlex καταγράφονται 2 δημοσιεύσεις.", "indicative_work_ids": ["W1"]}
+        elif content.startswith("<review_input>"):
+            out = json.loads(json.dumps(JUDGE))
+            out["subareas"][0]["score"] = REVIEW_SCORE[0] if REVIEW_SCORE[0] is not None else out["subareas"][0]["score"]
+            out["review_note"] = "Confirmed the first assessment." if REVIEW_SCORE[0] is None else "Lowered RL: one paper."
+            calls_by_kind["review"] = calls_by_kind.get("review", 0) + 1
         elif "justification_input" in content:
             out = {"justification": BASELINE_TEXT[0]}
             calls_by_kind["baseline"] = calls_by_kind.get("baseline", 0) + 1
@@ -86,6 +95,7 @@ def env(tmp_path, monkeypatch):
         return WORKS
     monkeypatch.setattr(openalex, "fetch_works", fetch_works)
     calls_by_kind.clear(); calls_by_kind.update(decompose=0, judge=0)
+    REVIEW_SCORE[0] = None
     monkeypatch.setattr(openalex, "discover_authors", lambda queries, since, limit=25: [
         {"id": "A777", "name": "Found Person", "orcid": None, "works_count": 40, "cited_by_count": 9,
          "institutions": ["Lab"], "top_topics": ["Robotics"], "alternative_names": [], "discover_score": 1.0, "matching_papers": 12}])
@@ -136,7 +146,7 @@ def test_discipline_pool_and_ranking(env):
     assert top["subareas"][0]["weight"] == 0.75 and top["subareas"][0]["ai_score"] == 85
     assert top["subareas"][0]["similarity_score"] > top["subareas"][1]["similarity_score"]
     assert top["subareas"][0]["evidence"][0]["id"] == "W1"
-    assert calls_by_kind == {"decompose": 1, "judge": 2}
+    assert {k: v for k, v in calls_by_kind.items() if k != "review"} == {"decompose": 1, "judge": 2}
 
     # Legal path: needs the elector type, which is set per discipline.
     did = d["id"]
@@ -212,13 +222,13 @@ def test_discipline_pool_and_ranking(env):
 
     # Re-ranking a selected researcher reuses the cached result: no new Claude calls.
     run2 = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={"author_ids": ["A1"]}).json()["run_id"])
-    assert run2["done"] == 1 and calls_by_kind == {"decompose": 1, "judge": 2}
+    assert run2["done"] == 1 and {k: v for k, v in calls_by_kind.items() if k != "review"} == {"decompose": 1, "judge": 2}
 
     # Editing the discipline text re-generates subareas and re-scores.
     c.put(f"/api/disciplines/{d['id']}", json={"title": "Robot learning", "description": "Edited: reinforcement learning for robots and vision."})
     assert c.get(f"/api/disciplines/{d['id']}").json()["decomposition_current"] is False
     wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={"author_ids": ["A1"]}).json()["run_id"])
-    assert calls_by_kind == {"decompose": 2, "judge": 3}
+    assert {k: v for k, v in calls_by_kind.items() if k != "review"} == {"decompose": 2, "judge": 3}
     assert len(c.get(f"/api/disciplines/{d['id']}").json()["runs"]) == 3
 
     # Discover marks who is already in the pool.
@@ -547,3 +557,102 @@ def test_refetch_rescore_estimate_and_export(env):
     import openpyxl, io
     ws = openpyxl.load_workbook(io.BytesIO(x.content)).active
     assert ws["A4"].value == "#" and ws["I4"].value == "Combined" and ws["B5"].value in ("Ada Lovelace", "Ben Okafor")
+
+
+def set_settings(monkeypatch, **kw):
+    import dataclasses
+    from app import embeddings, experts, importer, screening, auth
+    new = dataclasses.replace(config.settings, **kw)
+    for mod in (config, db, service, llm, openalex, embeddings, experts, importer, screening, auth):
+        if hasattr(mod, "settings"):
+            monkeypatch.setattr(mod, "settings", new)
+
+
+def test_tiered_review_and_batch(env, monkeypatch):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    for aid in ("A1", "A2", "A3"):
+        c.post("/api/pool", json={"author_id": aid})
+    # Only the top researcher is reviewed: top 1, and no score near the threshold.
+    set_settings(monkeypatch, review_top_n=1, review_band=0.0)
+    REVIEW_SCORE[0] = 40
+    est = c.post(f"/api/disciplines/{d['id']}/runs/estimate", json={}).json()
+    assert est["judge_model"] == "claude-sonnet-5-5" and est["review_model"] == "claude-opus-5-5" and est["reviews"] >= 1
+    pr = est["per_researcher"]
+    assert pr["sonnet_only"] < pr["opus_only"] and pr["review_one"] < pr["opus_only"]
+    assert c.post(f"/api/disciplines/{d['id']}/runs/estimate", json={"batch": True}).json()["claude_usd"] < est["claude_usd"]
+    run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={}).json()["run_id"])
+    assert run["status"] == "done" and calls_by_kind["review"] == 1
+    judged = [b for b in seen if b["messages"][0]["content"].startswith("<assessment_input>")]
+    assert {b["model"] for b in judged} == {"claude-sonnet-5-5"}
+    rev = [b for b in seen if b["messages"][0]["content"].startswith("<review_input>")]
+    assert rev[0]["model"] == "claude-opus-5-5" and "\"abstract\":" not in rev[0]["messages"][0]["content"]
+    reviewed = [r for r in run["ranking"] if r["result"].get("review")]
+    assert len(reviewed) == 1
+    rv = reviewed[0]["result"]
+    assert rv["subareas"][0]["ai_score"] == 40 and rv["review"]["first_pass"]["subareas"]["Reinforcement learning for robots"] == 85
+    assert rv["review"]["reasons"] and rv["overall_percent"] < rv["review"]["first_pass"]["overall_percent"]
+    assert {u["task"] for u in db.usage_rows()} >= {"judge", "review", "classify"}
+
+    # Overnight batch: all requests go out as one batch, then the reviews as a second one.
+    batches = {}
+
+    def submit(reqs):
+        bid = f"b{len(batches)}"
+        batches[bid] = reqs
+        return bid
+
+    def results(bid, schemas):
+        return {cid: llm.call(p, schemas[cid][0], schemas[cid][1]) for cid, p in batches[bid].items()}
+    monkeypatch.setattr(llm, "batch_submit", submit)
+    monkeypatch.setattr(llm, "batch_status", lambda bid: {"ended": True, "processing": 0, "succeeded": 1, "errored": 0})
+    monkeypatch.setattr(llm, "batch_results", results)
+    monkeypatch.setattr(service, "BATCH_POLL_SECONDS", 0.01)
+    judges = calls_by_kind["judge"]
+    run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={"rescore": True, "batch": True}).json()["run_id"])
+    assert run["status"] == "done" and run["done"] == 3, run
+    assert calls_by_kind["judge"] == judges + 3
+    assert any(k.startswith("j-") for k in batches["b0"]) and any(k.startswith("c-") for k in batches["b0"])
+    assert list(batches["b1"]) and all(k.startswith("r-") for k in batches["b1"])
+    assert sum(1 for r in run["ranking"] if r["result"].get("review")) == 1
+
+
+def test_screening_and_shortlist(env, monkeypatch):
+    calls, seen = env
+    from app.main import app
+    c = TestClient(app)
+    d = c.post("/api/disciplines", json={"title": "Robot learning", "description": "RL for manipulation, plus perception for robots."}).json()
+    for aid in ("A1", "A2", "A3"):
+        c.post("/api/pool", json={"author_id": aid})
+    # A pool above the limit cannot be ranked as a whole.
+    set_settings(monkeypatch, screen_required_above=2)
+    r = c.post(f"/api/disciplines/{d['id']}/runs", json={})
+    assert r.status_code == 404 and "screen" in r.json()["detail"]
+    sc = c.get(f"/api/disciplines/{d['id']}/screen").json()
+    assert sc["pool"] == 3 and sc["estimate"]["profiles_for_ai"] == 3
+    c.post(f"/api/disciplines/{d['id']}/screen")
+    for _ in range(200):
+        sc = c.get(f"/api/disciplines/{d['id']}/screen").json()
+        if not sc["running"]:
+            break
+        time.sleep(0.02)
+    assert sc["counts"]["pool"] == 3 and not sc.get("error"), sc
+    row = sc["rows"][0]
+    assert row["similarity"] >= 0 and row["ai"] == 70 and row["suggested"]
+    screened = [b for b in seen if "<profiles>" in b["messages"][0]["content"]]
+    assert screened and screened[0]["model"] == "claude-haiku-5-5" and "\"abstract\":" not in screened[0]["messages"][0]["content"]
+    # A second screening reuses the ratings.
+    n = len(screened)
+    c.post(f"/api/disciplines/{d['id']}/screen")
+    for _ in range(200):
+        if not c.get(f"/api/disciplines/{d['id']}/screen").json()["running"]:
+            break
+        time.sleep(0.02)
+    assert len([b for b in seen if "<profiles>" in b["messages"][0]["content"]]) == n
+    # Confirm a shortlist of two: rankings and re-scoring cover only those.
+    assert c.put(f"/api/disciplines/{d['id']}/shortlist", json={"author_ids": ["A1", "A3"]}).json()["shortlist"]["author_ids"] == ["A1", "A3"]
+    assert c.post(f"/api/disciplines/{d['id']}/runs/estimate", json={"rescore": True}).json()["researchers"] == 2
+    run = wait_run(c, c.post(f"/api/disciplines/{d['id']}/runs", json={"rescore": True}).json()["run_id"])
+    assert sorted(r["author_id"] for r in run["ranking"]) == ["A1", "A3"]

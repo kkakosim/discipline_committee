@@ -238,8 +238,10 @@ function showDisciplineForm(d) {
 // ---------- discipline view ----------
 async function showDiscipline(id, runId) {
   stopPolling(); state.view = "disc"; state.open = new Set();
-  const [d] = await Promise.all([api(`/api/disciplines/${id}`), loadPool()]);
-  state.disc = d; loadDisciplines();
+  const [d, scr] = await Promise.all([api(`/api/disciplines/${id}`), api(`/api/disciplines/${id}/screen`), loadPool()]);
+  state.disc = d; state.screen = scr; loadDisciplines();
+  const sl = scr.shortlist ? scr.shortlist.author_ids.filter(a => state.pool.some(p => p.id === a)) : null;
+  const poolTooBig = !sl && state.pool.length > scr.required_above;
   state.weights = { ...d.weights_effective }; state.weightsDefault = d.weights_default;
   const subareas = d.decomposition_current && d.decomposition ? d.decomposition.subareas : null;
   $("main").innerHTML = `
@@ -257,18 +259,30 @@ async function showDiscipline(id, runId) {
       </div>
     </section>
 
+    <section class="ed" id="scrSec">
+      <div class="spread">
+        <div><h4>Screen the pool</h4><div class="meta">Before a ranking, narrow a large pool to a shortlist. Step 1 is free: each researcher's stored papers are compared with the subareas, and the APELLA subject with the discipline's title. Step 2 sends only the researchers who pass to the cheapest model, as short profiles (topics, keywords, most cited titles; no abstracts). You then confirm the shortlist, and rankings and re-scoring cover only it.</div></div>
+        <div class="row"><button class="btn sec" id="scrBtn" style="white-space:nowrap">Screen pool</button></div>
+      </div>
+      <div class="meta" id="scrEst"></div>
+      <div class="err" id="scrErr"></div>
+      <div id="scrBody"></div>
+    </section>
+
     <section class="ed">
       <h4>Rank researchers against this discipline</h4>
       <div class="choice">
-        <label><input type="radio" name="scope" value="all" checked> All researchers in the pool (${state.pool.length})</label>
-        <label><input type="radio" name="scope" value="some"> Only selected researchers</label>
-        <div id="pickWrap" hidden>${listControls("pick", "In the order added")}
+        ${sl ? `<label><input type="radio" name="scope" value="all" checked> The confirmed shortlist (${sl.length} of ${state.pool.length})</label>`
+          : `<label><input type="radio" name="scope" value="all" ${poolTooBig ? "disabled" : "checked"}> All researchers in the pool (${state.pool.length})${poolTooBig ? ` <span class="meta">— screen the pool first (more than ${scr.required_above})</span>` : ""}</label>`}
+        <label><input type="radio" name="scope" value="some" ${poolTooBig ? "checked" : ""}> Only selected researchers</label>
+        <div id="pickWrap" ${poolTooBig ? "" : "hidden"}>${listControls("pick", "In the order added")}
         <div class="picklist" id="pick">${state.pool.map((a, i) => `<label ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.apella_field], i)}><input type="checkbox" value="${esc(a.id)}"> ${esc(a.name)} <span class="meta">${esc(a.institutions[0] || "")}</span></label>`).join("") || `<div class="meta">The pool is empty.</div>`}</div></div>
       </div>
       <div class="row">
         <button class="btn" id="runBtn" ${state.pool.length ? "" : "disabled"}>Rank</button>
         <label class="meta" style="display:flex; gap:6px; align-items:center" title="Get the papers from OpenAlex again (costs OpenAlex credit). Papers older than the cache limit are refreshed anyway."><input type="checkbox" id="refetch"> Re-fetch papers</label>
-        <label class="meta" style="display:flex; gap:6px; align-items:center" title="Run Claude again even when a stored result is still valid"><input type="checkbox" id="rescore"> Re-score all</label>
+        <label class="meta" style="display:flex; gap:6px; align-items:center" title="Run Claude again even when a stored result is still valid (only for the researchers this ranking covers)"><input type="checkbox" id="rescore"> Re-score all</label>
+        <label class="meta" style="display:flex; gap:6px; align-items:center" title="Send all requests as one batch: half the price, results usually within an hour and at most 24 hours. You can close the page; the ranking finishes on its own."><input type="checkbox" id="batch"> Overnight (half price)</label>
       </div>
       <div class="meta" id="estimate" style="margin-top:6px"></div>
       <div class="meta">By default only researchers who are new, whose papers changed or whose discipline text changed are scored; the rest reuse their stored result.</div>
@@ -315,7 +329,15 @@ async function showDiscipline(id, runId) {
   document.querySelectorAll("input[name=scope]").forEach(r => r.onchange = () => $("pickWrap").hidden = !document.querySelector("input[name=scope][value=some]").checked);
   bindListControls("pick", () => $("pick"));
   $("runBtn").onclick = startRun;
-  ["refetch", "rescore"].forEach(id => $(id).onchange = updateEstimate);
+  ["refetch", "rescore", "batch"].forEach(id => $(id).onchange = updateEstimate);
+  $("scrBtn").onclick = async () => {
+    $("scrErr").textContent = "";
+    try { state.screen = await api(`/api/disciplines/${id}/screen`, { method: "POST" }); renderScreen(); pollScreen(); }
+    catch (e) { $("scrErr").textContent = e.message; }
+  };
+  state.scrSel = null;
+  renderScreen();
+  if (state.screen.running) pollScreen();
   document.querySelectorAll("input[name=scope]").forEach(r => r.addEventListener("change", updateEstimate));
   $("pick").addEventListener("change", updateEstimate);
   updateEstimate();
@@ -425,13 +447,52 @@ function updateEstimate() {
     const ids = some ? [...document.querySelectorAll("#pick input:checked")].map(i => i.value) : null;
     if (some && !ids.length) { $("estimate").textContent = ""; return; }
     try {
-      const e = await api(`/api/disciplines/${state.disc.id}/runs/estimate`, { method: "POST", json: { author_ids: ids, refetch_papers: $("refetch").checked, rescore: $("rescore").checked } });
+      const e = await api(`/api/disciplines/${state.disc.id}/runs/estimate`, { method: "POST", json: { author_ids: ids, refetch_papers: $("refetch").checked, rescore: $("rescore").checked, batch: $("batch").checked } });
       const money = v => v < 0.01 ? "under $0.01" : "about $" + v.toFixed(2);
-      $("estimate").innerHTML = `<b>Estimate:</b> ${e.to_score} of ${e.researchers} researchers scored by Claude (${money(e.claude_usd)}), ${e.reused} reused at no cost` +
+      $("estimate").innerHTML = `<b>Estimate:</b> ${e.to_score} of ${e.researchers} researchers scored${e.reviews ? `, about ${e.reviews} scorings checked again by the stronger model (top of the ranking and borderline cases)` : ""}: ${money(e.claude_usd)}${e.batch ? " at batch price" : ""}; ${e.reused} reused at no cost` +
         (e.paper_fetches ? `; ${e.paper_fetches} paper fetches from OpenAlex (${e.openalex_requests} requests, ${money(e.openalex_usd)})` : "; no paper fetches") +
         (e.decomposition_needed ? "; the discipline's subareas are generated first" : "") + `. <span title="${esc(e.note)}">Rough figure.</span>`;
     } catch (err) { $("estimate").textContent = ""; }
   }, 250);
+}
+
+// ---------- screening ----------
+function renderScreen() {
+  const sc = state.screen; if (!sc || !$("scrBody")) return;
+  const e = sc.estimate, money = v => v < 0.01 ? "under $0.01" : "about $" + v.toFixed(2);
+  $("scrEst").innerHTML = sc.running ? "<i>Screening…</i>" : `Pool: ${sc.pool} researchers${sc.rows ? `, ${sc.not_screened} not screened yet` : ""}. ${e.profiles_for_ai || e.formal_matches_needed ? `A screening costs at most ${money(e.claude_usd)} (up to ${e.profiles_for_ai} profiles to rate${e.formal_matches_needed ? `, ${e.formal_matches_needed} APELLA subjects to match` : ""}).` : "Screening again costs nothing: all ratings are reused."} Ratings from earlier screenings of this discipline text are reused.`;
+  $("scrBtn").disabled = !!sc.running;
+  $("scrErr").textContent = sc.error || "";
+  if (!sc.rows) { $("scrBody").innerHTML = ""; return; }
+  const sel = state.scrSel || (state.scrSel = new Set(sc.shortlist ? sc.shortlist.author_ids : sc.rows.filter(r => r.suggested).map(r => r.author_id)));
+  const c = sc.counts, v = n => n == null ? "–" : Math.round(n);
+  $("scrBody").innerHTML = `
+    <div class="banner"><b>Funnel:</b> pool ${c.pool} → passed the free step ${c.stage0} → rated ${c.ai_rated} → suggested ${c.suggested} → <b>your selection ${sel.size}</b>.
+      ${sc.current ? "" : ` <span class="err">The discipline text changed since this screening: screen again.</span>`}
+      <div class="meta">Screened ${fmtDate(sc.screened_at)}. ${sc.shortlist ? `Shortlist confirmed ${fmtDate(sc.shortlist.confirmed_at)} (${sc.shortlist.author_ids.length}).` : "No shortlist confirmed yet."}</div></div>
+    <div class="row" style="margin:6px 0"><button class="btn small" id="slSave">Confirm shortlist (${sel.size})</button><button class="btn sec small" id="slSug">Select suggested</button><button class="btn sec small" id="slNone">Clear selection</button>${sc.shortlist ? `<button class="btn sec small" id="slClear">Drop the shortlist</button>` : ""}<span class="meta" id="slMsg"></span></div>
+    ${listControls("scr", "By screening")}
+    <div style="max-height:420px; overflow:auto"><table id="scrTable"><thead><tr><th></th><th>Researcher</th><th title="Similarity of the papers to the subareas (free)">Papers</th><th title="Formal title (APELLA) match">Title</th><th title="Rating of the profile by the cheapest model">Rating</th></tr></thead>
+    ${sc.rows.map((r, i) => `<tbody ${itemAttrs(r.name, [r.institution, r.apella_field], i)}><tr>
+      <td><input type="checkbox" data-sl="${esc(r.author_id)}" ${sel.has(r.author_id) ? "checked" : ""}></td>
+      <td><b>${esc(r.name)}</b>${r.suggested ? `<span class="badge above">suggested</span>` : ""}${r.expert ? `<span class="badge base">expert</span>` : ""}${r.scored ? `<span class="badge unk" title="A valid scoring exists: ranking it costs nothing">scored</span>` : ""}<div class="meta">${esc(r.institution || "")} · ${r.papers} papers${r.apella_field ? " · " + esc(r.apella_field) : ""}</div></td>
+      <td>${v(r.similarity)}</td><td>${v(r.formal)}</td>
+      <td>${r.ai == null ? `<span class="meta">${r.stage0 ? "–" : "not sent"}</span>` : `${r.ai}<div class="meta">${esc(r.ai_reason || "")}</div>`}</td></tr></tbody>`).join("")}</table></div>`;
+  bindListControls("scr", () => $("scrTable"));
+  $("scrBody").querySelectorAll("[data-sl]").forEach(cb => cb.onchange = () => { cb.checked ? sel.add(cb.dataset.sl) : sel.delete(cb.dataset.sl); $("slSave").textContent = `Confirm shortlist (${sel.size})`; });
+  $("slSug").onclick = () => { state.scrSel = new Set(sc.rows.filter(r => r.suggested).map(r => r.author_id)); renderScreen(); };
+  $("slNone").onclick = () => { state.scrSel = new Set(); renderScreen(); };
+  $("slSave").onclick = async () => { await api(`/api/disciplines/${state.disc.id}/shortlist`, { method: "PUT", json: { author_ids: [...sel] } }); state.scrSel = null; showDiscipline(state.disc.id, state.run?.id); };
+  if ($("slClear")) $("slClear").onclick = async () => { await api(`/api/disciplines/${state.disc.id}/shortlist`, { method: "PUT", json: { author_ids: null } }); state.scrSel = null; showDiscipline(state.disc.id, state.run?.id); };
+}
+let scrTimer = null;
+function pollScreen() {
+  clearTimeout(scrTimer);
+  scrTimer = setTimeout(async () => {
+    if (state.view !== "disc" || !$("scrBody")) return;
+    state.screen = await api(`/api/disciplines/${state.disc.id}/screen`);
+    if (state.screen.running) pollScreen(); else { state.scrSel = null; renderScreen(); }
+  }, 1500);
 }
 
 async function startRun() {
@@ -441,7 +502,7 @@ async function startRun() {
   if (some && !ids.length) { $("runErr").textContent = "Select at least one researcher."; return; }
   try {
     $("runBtn").disabled = true;
-    const { run_id } = await api(`/api/disciplines/${state.disc.id}/runs`, { method: "POST", json: { author_ids: ids, refetch_papers: $("refetch").checked, rescore: $("rescore").checked } });
+    const { run_id } = await api(`/api/disciplines/${state.disc.id}/runs`, { method: "POST", json: { author_ids: ids, refetch_papers: $("refetch").checked, rescore: $("rescore").checked, batch: $("batch").checked } });
     showDiscipline(state.disc.id, run_id);
   } catch (e) { $("runErr").textContent = e.message; $("runBtn").disabled = false; }
 }
@@ -482,7 +543,7 @@ function renderListing() {
   const extra = Object.values(experts).filter(e => !inRun.has(e.author_id)).sort((p, q) => p.order - q.order);
   $("runTitle").textContent = running ? "Ranking in progress" : r ? "Researchers" : "Subject matter experts";
   $("runBody").innerHTML = !r ? `<table>${extra.map(expertOnlyRow).join("")}</table>` : `
-    ${running && r.status !== "done" ? `<div class="meta">${esc(r.status === "analyzing discipline" ? "Breaking the discipline into subareas…" : `Scored ${r.done} of ${r.total} researchers…`)}</div><div class="progress"><div style="width:${pct}%"></div></div>` : ""}
+    ${running && r.status !== "done" ? `<div class="meta">${esc(r.status === "analyzing discipline" ? "Breaking the discipline into subareas…" : r.status.startsWith("batch") ? `Overnight batch: ${r.status.replace(/^batch: /, "")}. You can close this page.` : r.status.startsWith("reviewing") ? `Second check of ${r.status.replace("reviewing ", "")} scorings (top of the ranking and borderline cases)…` : `Scored ${r.done} of ${r.total} researchers…`)}</div><div class="progress"><div style="width:${pct}%"></div></div>` : ""}
     ${b ? `<div class="banner"><b>Baseline: ${esc(b.name)} (${b.overall_percent}%).</b> Researchers at or above this score get a justification of why they are equally or more relevant to the discipline; it does not mention the baseline.
         ${b.status === "running" ? " <i>Writing justifications…</i>" : ""}${b.status === "failed" ? ` <span class="err">Failed: ${esc(b.error)}</span>` : ""}${b.status === "interrupted" ? ` <span class="err">Interrupted by a restart: choose the baseline again to finish.</span>` : ""}
         <button class="btn sec small ed" id="clearBase" style="margin-left:6px">Clear baseline</button></div>`
@@ -611,13 +672,15 @@ function rankRow(x, i, canBase, cut) {
   const top = [...res.subareas].sort((p, q) => q.weight - p.weight);
   return `<tbody ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], p.past_institutions || [], p.apella_field, p.register ? [p.register.institution, p.register.department] : [], ex?.heading_name], i, !!ex, x.elector_type, x.scores)}><tr class="click" data-id="${esc(x.author_id)}">
       <td>${i + 1}</td>
-      <td><b>${esc(a.name)}</b>${badge}${expertChip(ex)}${legalBadge(x.legal)}<div class="rowctl">${expertToggle(x.author_id)}${electorSelect(x.author_id, x.elector_type)}</div><div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · fetched ${fmtDay(res.cache?.fetched_at)} · scored ${fmtDay(res.scored_at)} · click for details</div></td>
+      <td><b>${esc(a.name)}</b>${badge}${res.review ? `<span class="badge above" title="${esc(res.review.note)}">checked twice</span>` : ""}${expertChip(ex)}${legalBadge(x.legal)}<div class="rowctl">${expertToggle(x.author_id)}${electorSelect(x.author_id, x.elector_type)}</div><div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · fetched ${fmtDay(res.cache?.fetched_at)} · scored ${fmtDay(res.scored_at)} · click for details</div></td>
       <td>${scoreCell(x.scores, res.overall_percent)}</td>
       <td><div class="minibars">${top.map(s => `<div><div class="lbl"><span>${esc(s.name)}</span><span>${s.combined_score}</span></div><div class="bar" style="margin:0"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div></div>`).join("")}</div></td>
     </tr>${rel}
     <tr class="detail" data-id="${esc(x.author_id)}" ${state.open.has(x.author_id) ? "" : "hidden"}><td></td><td colspan="3">
       ${x.scores ? `<div class="legal"><b>Scores:</b> combined ${x.scores.combined}% = formal title ${x.scores.formal ?? "–"}${x.scores.formal_reason ? ` <span class="meta">(${esc(x.scores.formal_reason)})</span>` : ""} · subarea analysis ${x.scores.subareas} · article share ${x.scores.articles ?? "–"}</div>` : ""}
       <p style="margin:0 0 6px">${esc(res.overall_justification)}</p>
+      ${res.review ? `<div class="meta" style="margin-bottom:6px"><b>Second check</b> (${esc((res.review.reasons || []).join("; "))}): ${esc(res.review.note)} First-pass subarea score ${res.review.first_pass.overall_percent}%, now ${res.overall_percent}%.</div>` : ""}
+      ${res.review_error ? `<div class="meta" style="margin-bottom:6px">Second check failed (${esc(res.review_error)}); the first-pass scoring stands.</div>` : ""}
       ${legalDetail(x.legal)}
 
       ${res.subareas.map(s => `<div class="sa"><div class="spread"><b>${esc(s.name)}</b><span><b>${s.combined_score}%</b> <span class="meta">Claude ${s.ai_score} · similarity ${s.similarity_score} · weight ${Math.round(s.weight * 100)}%</span></span></div>

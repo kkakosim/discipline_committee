@@ -34,6 +34,11 @@ match a scientific discipline.
 - **Subject matter experts.** Per discipline, tick **Expert** on researchers in the listing. Each gets a Greek justification in the committee template's structure (paper counts, share
   in the discipline, citations, 5 indicative publications), editable, and the list downloads as a
   Word document. Every researcher can carry their formal APELLA subject.
+- **Screen a large pool.** Before ranking, **Screen pool** compares every researcher's stored papers with
+  the discipline (free) and rates short profiles of those who pass with the cheapest model (cents for
+  hundreds). You tick and confirm a shortlist; rankings and re-scoring then cover only it.
+- **Tiered scoring.** Sonnet scores everyone; Opus checks the top of the ranking and borderline cases
+  ("checked twice"). **Overnight (half price)** sends a ranking through the Batch API.
 - **Rank.** Score the whole pool, or only selected researchers, against a discipline. Runs work in
   the background with a progress bar; every run is kept in the discipline's history. A researcher
   already scored against the same discipline text and papers is not re-scored (no extra Claude cost)
@@ -102,7 +107,7 @@ The tests fake both OpenAlex and Claude, so they need no network or key.
 
 ## Notes and open choices
 
-- **Models**: chosen per task to save cost. Opus 5.5 (`CLAUDE_MODEL`) for decomposition, judging and Greek texts; Sonnet 5.5 (`CLAUDE_MODEL_MID`) for baseline notes; Haiku 5.5 (`CLAUDE_MODEL_FAST`) for name spellings and paper classification. Override any task with `MODEL_<TASK>` in `.env` (see spec §7.10).
+- **Models**: chosen per task to save cost. Opus 5.5 (`CLAUDE_MODEL`) for decomposition, the review of selected scorings and Greek texts; Sonnet 5.5 (`CLAUDE_MODEL_MID`) for first-pass scoring, formal-title matches and baseline notes; Haiku 5.5 (`CLAUDE_MODEL_FAST`) for name spellings, paper classification and screening. `scripts/compare_judges.py` compares the set-ups on real researchers. Override any task with `MODEL_<TASK>` in `.env` (see spec §7.10).
   If Claude declines a request, the API's server-side fallback retries it on another model.
 - **Google Scholar** has no public API, so Scholar profiles cannot be used directly; ORCID iDs work.
 - The similarity-to-percent calibration (`CALIBRATION` in `app/embeddings.py`) is a first guess and

@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, db, experts, importer, llm, openalex, service
+from . import auth, db, experts, importer, llm, openalex, screening, service
 from .config import settings
 
 STATIC = Path(__file__).parent / "static"
@@ -19,6 +19,7 @@ AUTHOR_ID = r"^A\d+$"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     service.mark_interrupted_runs()
+    service.resume_batch_runs()
     experts.mark_interrupted()
     with db.connect() as c:  # matching and adding run in-process; a restart stops them
         c.execute("UPDATE imports SET status = 'failed', error = 'Interrupted by a server restart' WHERE status = 'matching'")
@@ -113,6 +114,7 @@ class RunIn(BaseModel):
     refetch_papers: bool = False   # fetch papers from OpenAlex again (costs OpenAlex credit)
     rescore: bool = False          # run Claude again even if a valid result exists
     force_refresh: bool = False    # older clients: both of the above
+    batch: bool = False            # send Claude requests as one batch: half price, results within 24 h (usually 1 h)
 
 
 @app.get("/")
@@ -190,7 +192,7 @@ def start_run(did: int, body: RunIn):
     if any(not a.startswith("A") or not a[1:].isdigit() for a in ids):
         raise HTTPException(422, "Invalid researcher id")
     return {"run_id": _guard(service.start_run, did, ids or None, body.refetch_papers or body.force_refresh,
-                             body.rescore or body.force_refresh)}
+                             body.rescore or body.force_refresh, body.batch)}
 
 
 @app.get("/api/runs/{run_id}/export.xlsx")
@@ -205,7 +207,28 @@ def export_run(run_id: int):
 def estimate_run(did: int, body: RunIn):
     ids = [a for a in (body.author_ids or []) if a]
     return _guard(service.estimate_run, did, ids or None, body.refetch_papers or body.force_refresh,
-                  body.rescore or body.force_refresh)
+                  body.rescore or body.force_refresh, body.batch)
+
+
+class ShortlistIn(BaseModel):
+    author_ids: list[str] | None = None  # None clears the shortlist
+
+
+@app.get("/api/disciplines/{did}/screen")
+def get_screen(did: int):
+    return _guard(screening.get, did)
+
+
+@app.post("/api/disciplines/{did}/screen")
+def start_screen(did: int):
+    return _guard(screening.start, did)
+
+
+@app.put("/api/disciplines/{did}/shortlist")
+def set_shortlist(did: int, body: ShortlistIn):
+    if body.author_ids is not None and any(not a.startswith("A") or not a[1:].isdigit() for a in body.author_ids):
+        raise HTTPException(422, "Invalid researcher id")
+    return _guard(screening.set_shortlist, did, body.author_ids)
 
 
 @app.get("/api/runs/{run_id}")

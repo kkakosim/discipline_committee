@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
 import re
 import threading
 import time
@@ -55,8 +56,10 @@ def add_to_pool(author_id: str) -> dict:
 # ---------- disciplines ----------
 
 def discipline_key(d: dict) -> str:
-    # Results are reused only while the text, model and score blend are unchanged.
-    raw = (f"{d['title']}\n{d['description']}\n{settings.model_for('judge')}\n{settings.ai_weight}\n"
+    # Results are reused only while the text, score blend and rules are unchanged. The judge model is recorded in
+    # each result instead (tiered scoring mixes models); settings.claude_model stays in the key only so that keys
+    # made before tiering still match.
+    raw = (f"{d['title']}\n{d['description']}\n{settings.claude_model}\n{settings.ai_weight}\n"
            f"{hashlib.sha1(settings.elector_rules().encode()).hexdigest()}\n{settings.legal_share_basis}")
     return hashlib.sha1(raw.encode()).hexdigest()[:16]
 
@@ -111,12 +114,12 @@ def profile_summary(works: list[dict]) -> dict:
     }
 
 
-def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition, field_text: str | None = None) -> dict:
+def prepare_scoring(author: dict, works: list[dict], decomp: llm.FieldDecomposition, field_text: str | None = None) -> dict:
+    """Similarity scores and the Claude requests (judge + paper classification) for one researcher."""
     if not works:
         raise NotFound("No papers found for this researcher in OpenAlex.")
     queries = [f"{s.name}. {s.description} {' '.join(s.keywords)}" for s in decomp.subareas]
     sims, backend = embeddings.similarities(queries, works)
-
     per_subarea_works: dict[str, list[dict]] = {}
     sim_scores: dict[str, float] = {}
     for s, row in zip(decomp.subareas, sims):
@@ -124,14 +127,23 @@ def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition
         top = order[:TOP_K_FOR_SCORE]
         sim_scores[s.name] = embeddings.to_percent(sum(row[i] for i in top) / len(top), backend)
         per_subarea_works[s.name] = [works[i] for i in order[:TOP_K_FOR_JUDGE]]
-
     apella = db.get_apella_field(author["id"]) if author.get("id") else None
-    judgment = llm.judge_match(author, decomp, per_subarea_works, profile_summary(works), apella)
-    # Share of all papers in the discipline (cheap model, titles only), for the legal criteria.
-    verdicts = llm.classify_papers(field_text or decomp.field_name, works)
+    return {
+        "sim_scores": sim_scores, "backend": backend, "apella": apella,
+        # Compact list of the papers the judge saw per subarea, kept for a later review.
+        "digest": {k: [[w["id"], w["title"], w.get("year")] for w in v] for k, v in per_subarea_works.items()},
+        "judge": llm.judge_request(author, decomp, per_subarea_works, profile_summary(works), apella),
+        # Share of all papers in the discipline (cheap model), for the legal criteria.
+        "classify": llm.classify_requests(field_text or decomp.field_name, works),
+    }
+
+
+def finish_scoring(author: dict, works: list[dict], decomp: llm.FieldDecomposition, prep: dict,
+                   judgment: llm.MatchJudgment, verdicts: dict[str, str]) -> dict:
     in_field = llm.counted_ids(verdicts)
     core = sum(1 for v in verdicts.values() if v == "core")
     adjacent = sum(1 for v in verdicts.values() if v == "adjacent")
+    sim_scores = prep["sim_scores"]
     by_name = {j.name.strip().lower(): j for j in judgment.subareas}
     own_names = {s.name.strip().lower() for s in decomp.subareas}
     same_shape = len(judgment.subareas) == len(decomp.subareas)
@@ -158,17 +170,107 @@ def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition
         "overall_percent": round(overall, 1),
         "overall_justification": judgment.overall_justification,
         "subareas": rows,
-        "method": {"model": settings.model_for("judge"), "similarity_backend": backend,
+        "method": {"model": prep["judge"]["model"], "similarity_backend": prep["backend"],
                    "ai_weight": w_ai, "papers_considered": len(works)},
+        "digest": prep["digest"],
         "legal_inputs": {
             "in_field_publications": len(in_field),
             "in_field_percent": round(100 * len(in_field) / len(works)),
             "core_publications": core, "adjacent_publications": adjacent,
             "same_scientific_field": judgment.same_scientific_field,
             "same_field_reason": judgment.same_field_reason,
-            "apella_used": apella or None,
+            "apella_used": prep["apella"] or None,
         },
     }
+
+
+def score_author(author: dict, works: list[dict], decomp: llm.FieldDecomposition, field_text: str | None = None) -> dict:
+    prep = prepare_scoring(author, works, decomp, field_text)
+    judgment = llm.call(prep["judge"], "judge", llm.MatchJudgment)
+    verdicts = llm.merge_verdicts(works, [llm.call(p, "classify", llm.InFieldClassification) for p in prep["classify"]])
+    return finish_scoring(author, works, decomp, prep, judgment, verdicts)
+
+
+# ---------- review of selected scorings by the stronger model ----------
+
+def reviewed(result: dict) -> bool:
+    """Already checked by the review model, or scored by it in the first place (e.g. older Opus-only results)."""
+    rm = settings.model_for("review")
+    return bool(result.get("review")) or (result.get("method") or {}).get("model") == rm
+
+
+def select_for_review(d: dict, results: dict[str, dict]) -> dict[str, list[str]]:
+    """Which scorings of a ranking the review model checks (REVIEW_MODE), with the reasons.
+    results: author id -> result."""
+    mode = settings.review_mode
+    if mode == "off" or (mode != "all" and settings.model_for("review") == settings.model_for("judge")):
+        return {}
+    todo = {aid: r for aid, r in results.items() if not reviewed(r)}
+    if mode == "all":
+        return {aid: ["all scorings are reviewed (REVIEW_MODE=all)"] for aid in todo}
+    weights = discipline_weights(d)
+    formal = {aid: formal_match(d, db.get_apella_field(aid), compute=False) for aid in results}
+    combined = {aid: combined_scores(formal[aid], r["overall_percent"], (r.get("legal_inputs") or {}).get("in_field_percent"),
+                                     weights)["combined"] or 0 for aid, r in results.items()}
+    top = set(sorted(combined, key=lambda a: -combined[a])[: max(0, settings.review_top_n)])
+    picked: dict[str, list[str]] = {}
+    for aid, r in todo.items():
+        li = r.get("legal_inputs") or {}
+        why = []
+        if aid in top:
+            why.append(f"in the top {settings.review_top_n} of the ranking")
+        if abs(r["overall_percent"] - settings.review_threshold) <= settings.review_band:
+            why.append(f"subarea score within {settings.review_band:g} points of {settings.review_threshold:g}%")
+        # Without a formal-title match, the judge's same-field verdict decides the external path once the record
+        # is extensive enough.
+        if formal[aid] is None and (li.get("in_field_publications") or 0) >= settings.extensive_min_papers:
+            why.append("no APELLA subject: the same-field verdict decides the legal path")
+        if why:
+            picked[aid] = why
+    return picked
+
+
+def review_params(d: dict, aid: str, result: dict) -> dict:
+    author = result["author"]
+    works = db.get_works(aid)
+    digest = result.get("digest") or {r["name"]: [[e["id"], e["title"], e.get("year")] for e in r.get("evidence", [])]
+                                      for r in result["subareas"]}
+    return llm.review_request(author, d.get("decomposition") or {}, result, digest, profile_summary(works) if works else {},
+                              db.get_apella_field(aid))
+
+
+def apply_review(result: dict, rv: llm.ReviewJudgment, model: str, reasons: list[str] | None = None) -> dict:
+    """Replace the judge's scores and texts with the reviewed ones; keep the first pass for comparison."""
+    known = {i for v in (result.get("digest") or {}).values() for i, *_ in v}
+    known |= {e["id"] for r in result["subareas"] for e in r.get("evidence", [])}
+    titles = {i: (t, y) for v in (result.get("digest") or {}).values() for i, t, y in v}
+    for r in result["subareas"]:
+        for e in r.get("evidence", []):
+            titles.setdefault(e["id"], (e["title"], e.get("year")))
+    by_name = {j.name.strip().lower(): j for j in rv.subareas}
+    first = {"model": result["method"]["model"], "overall_percent": result["overall_percent"],
+             "subareas": {r["name"]: r["ai_score"] for r in result["subareas"]},
+             "same_scientific_field": (result.get("legal_inputs") or {}).get("same_scientific_field")}
+    w_ai = result["method"].get("ai_weight", settings.ai_weight)
+    overall = 0.0
+    for i, r in enumerate(result["subareas"]):
+        j = by_name.get(r["name"].strip().lower()) or (rv.subareas[i] if len(rv.subareas) == len(result["subareas"]) else None)
+        if j:
+            r["ai_score"] = max(0, min(100, j.score))
+            r["justification"] = j.justification
+            ev = [e for e in j.evidence_work_ids if e in known][:5]
+            if ev:
+                r["evidence"] = [{"id": e, "title": titles[e][0], "year": titles[e][1]} for e in ev]
+            r["combined_score"] = round(w_ai * r["ai_score"] + (1 - w_ai) * r["similarity_score"], 1)
+        overall += r["weight"] * r["combined_score"]
+    result["overall_percent"] = round(overall, 1)
+    result["overall_justification"] = rv.overall_justification
+    li = result.setdefault("legal_inputs", {})
+    li["same_scientific_field"], li["same_field_reason"] = rv.same_scientific_field, rv.same_field_reason
+    result["review"] = {"model": model, "note": rv.review_note, "first_pass": first, "reviewed_at": time.time(),
+                        "reasons": reasons or []}
+    result.pop("review_error", None)
+    return result
 
 
 def works_fingerprint(works: list[dict]) -> str:
@@ -286,17 +388,40 @@ PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "cla
 OPENALEX_LIST_CALL = 0.0001   # USD per list request (200 works per page)
 
 
-def _price(task: str, tokens_in: int, tokens_out: int) -> float:
-    pin, pout = PRICES.get(settings.model_for(task), PRICES["claude-opus-5-5"])
+def _price(task: str, tokens_in: int, tokens_out: int, model: str | None = None) -> float:
+    pin, pout = PRICES.get(model or settings.model_for(task), PRICES["claude-opus-5-5"])
     return (tokens_in * pin + tokens_out * pout) / 1e6
 
 
-def estimate_run(did: int, author_ids: list[str] | None, refetch: bool = False, rescore: bool = False) -> dict:
+def _judge_tokens(n_sub: int) -> tuple[int, int]:
+    return 1500 + int(n_sub * TOP_K_FOR_JUDGE * 380 * 0.7), 400 + n_sub * 250  # papers sent once (~0.7)
+
+
+def _review_tokens(n_sub: int) -> tuple[int, int]:
+    # rules + profile + titles of the papers per subarea + the first assessment; no abstracts
+    return 2300 + n_sub * (TOP_K_FOR_JUDGE * 30 + 200), 450 + n_sub * 250
+
+
+def tier_costs(n_sub: int, n_works: int = 100) -> dict:
+    """Claude cost per newly scored researcher for the three set-ups (direct calls; a batch halves each)."""
+    ji, jo = _judge_tokens(n_sub)
+    ri, ro = _review_tokens(n_sub)
+    rest = _price("classify", n_works * 170, n_works * 14) + _price("formal", 1200, 150)
+    opus, sonnet = "claude-opus-5-5", "claude-sonnet-5-5"
+    return {"opus_only": round(_price("judge", ji, jo, opus) + rest, 3),
+            "sonnet_only": round(_price("judge", ji, jo, sonnet) + rest, 3),
+            "review_one": round(_price("review", ri, ro, opus), 3),
+            "rest": round(rest, 3)}
+
+
+def estimate_run(did: int, author_ids: list[str] | None, refetch: bool = False, rescore: bool = False,
+                 batch: bool = False) -> dict:
     """What a ranking would do and roughly cost, without calling anything external."""
     d = get_discipline(did)
-    ids = author_ids if author_ids else db.pool_ids()
+    ids = run_scope(did, author_ids)
     n_sub = len((d.get("decomposition") or {}).get("subareas") or []) if d["decomposition_current"] else 5
     to_score, reused, fetches, cost, oa_calls = [], [], 0, 0.0, 0
+    reused_results: dict[str, dict] = {}
     for aid in ids:
         author, fetched_at = db.get_author(aid)
         works = db.get_works(aid) if author else []
@@ -309,18 +434,32 @@ def estimate_run(did: int, author_ids: list[str] | None, refetch: bool = False, 
         # After a refetch the papers may change; count it as reused only if nothing would be fetched.
         if not stale and previous_result_valid(prev, works, fetched_at):
             reused.append(aid)
+            reused_results[aid] = prev
             continue
         to_score.append(aid)
         n_works = len(works) or (author or {}).get("works_count") or 100
-        cost += _price("judge", 1500 + int(n_sub * TOP_K_FOR_JUDGE * 380 * 0.7), 400 + n_sub * 250)  # papers sent once (~0.7)
+        cost += _price("judge", *_judge_tokens(n_sub))
         cost += _price("classify", n_works * 170, n_works * 14)
         cost += _price("formal", 1200, 150)
     if not d["decomposition_current"]:
         cost += _price("decompose", 1500, 1200)
+    # Reviews: known for reused results; for new scorings their number depends on the scores, so estimate it.
+    mode = settings.review_mode
+    n_review = len(select_for_review(d, reused_results)) if reused_results else 0
+    if to_score and not (mode == "off" or (mode != "all" and settings.model_for("review") == settings.model_for("judge"))):
+        n_review += len(to_score) if mode == "all" else min(len(to_score), settings.review_top_n + round(0.25 * len(to_score)))
+    review_cost = n_review * _price("review", *_review_tokens(n_sub))
+    total = cost + review_cost
+    if batch:
+        total /= 2
     return {"researchers": len(ids), "to_score": len(to_score), "reused": len(reused), "paper_fetches": fetches,
             "openalex_requests": oa_calls, "openalex_usd": round(oa_calls * OPENALEX_LIST_CALL, 4),
-            "claude_usd": round(cost, 2), "decomposition_needed": not d["decomposition_current"],
-            "note": "Rough estimate from typical prompt sizes; refetched papers can turn reused results into new scorings."}
+            "claude_usd": round(total, 2), "decomposition_needed": not d["decomposition_current"],
+            "reviews": n_review, "review_usd": round(review_cost / (2 if batch else 1), 2), "batch": batch,
+            "judge_model": settings.model_for("judge"), "review_model": settings.model_for("review"),
+            "review_mode": mode, "per_researcher": tier_costs(n_sub),
+            "note": "Rough estimate from typical prompt sizes; the number of reviews depends on the scores; "
+                    "refetched papers can turn reused results into new scorings."}
 
 
 # ---------- ranking runs ----------
@@ -328,36 +467,218 @@ def estimate_run(did: int, author_ids: list[str] | None, refetch: bool = False, 
 _executor = ThreadPoolExecutor(max_workers=PARALLEL_ASSESSMENTS)
 
 
-def start_run(did: int, author_ids: list[str] | None, refetch: bool = False, rescore: bool = False) -> int:
-    d = get_discipline(did)
-    ids = author_ids if author_ids else db.pool_ids()
-    if not ids:
+BATCH_POLL_SECONDS = 60
+
+
+def shortlist_ids(did: int) -> list[str] | None:
+    """The discipline's confirmed shortlist (researchers still in the pool), or None."""
+    sl = (db.get_screen(did) or {}).get("shortlist")
+    if not sl:
+        return None
+    pool = set(db.pool_ids())
+    return [a for a in sl["author_ids"] if a in pool]
+
+
+def run_scope(did: int, author_ids: list[str] | None) -> list[str]:
+    """Who a ranking covers: the researchers chosen, else the confirmed shortlist, else the whole pool while it is
+    small. A large pool must be screened first, so re-scoring never runs over the whole pool by accident."""
+    if author_ids:
+        return author_ids
+    sl = shortlist_ids(did)
+    if sl is not None:
+        if not sl:
+            raise NotFound("The shortlist is empty: tick researchers in the screening and confirm it.")
+        return sl
+    pool = db.pool_ids()
+    if not pool:
         raise NotFound("No researchers to rank: add some to the pool first.")
+    if len(pool) > settings.screen_required_above:
+        raise NotFound(f"The pool has {len(pool)} researchers: screen it and confirm a shortlist first "
+                       f"(required above {settings.screen_required_above}), or select researchers.")
+    return pool
+
+
+def start_run(did: int, author_ids: list[str] | None, refetch: bool = False, rescore: bool = False,
+              batch: bool = False) -> int:
+    d = get_discipline(did)
+    ids = run_scope(did, author_ids)
     run_id = db.create_run(did, ids)
-    threading.Thread(target=_run, args=(run_id, d, ids, refetch, rescore), daemon=True).start()
+    db.update_run(run_id, options_json=json.dumps({"refetch": refetch, "rescore": rescore, "batch": batch}))
+    target = _run_batch if batch else _run
+    threading.Thread(target=target, args=(run_id, d, ids, refetch, rescore), daemon=True).start()
     return run_id
+
+
+def _save_error(run_id: int, d: dict, aid: str, e: Exception) -> None:
+    if isinstance(e, (openalex.OpenAlexError, llm.LLMError, NotFound)):
+        db.save_result(run_id, d["id"], d["key"], aid, None, str(e))
+    else:  # keep the run going; record the failure
+        traceback.print_exception(e)
+        db.save_result(run_id, d["id"], d["key"], aid, None, f"Unexpected error: {e}")
 
 
 def _run(run_id: int, d: dict, ids: list[str], refetch: bool, rescore: bool) -> None:
     try:
         db.update_run(run_id, status="analyzing discipline")
         decomp = ensure_decomposition(d)
+        d = get_discipline(d["id"])  # with the decomposition
         db.update_run(run_id, status="running", discipline_key=d["key"])
+        results: dict[str, dict] = {}
 
         def one(aid: str) -> None:
             try:
                 result, _ = assess_one(d, decomp, aid, refetch, rescore)
                 db.save_result(run_id, d["id"], d["key"], aid, result, None)
-            except (openalex.OpenAlexError, llm.LLMError, NotFound) as e:
-                db.save_result(run_id, d["id"], d["key"], aid, None, str(e))
-            except Exception as e:  # keep the run going; record the failure
-                traceback.print_exc()
-                db.save_result(run_id, d["id"], d["key"], aid, None, f"Unexpected error: {e}")
+                results[aid] = result
+            except Exception as e:
+                _save_error(run_id, d, aid, e)
 
         list(_executor.map(one, ids))
+        picks = select_for_review(d, results)
+        if picks:
+            db.update_run(run_id, status=f"reviewing {len(picks)}")
+            model = settings.model_for("review")
+
+            def rev(aid: str) -> None:
+                r = results[aid]
+                try:
+                    rv = llm.call(review_params(d, aid, r), "review", llm.ReviewJudgment)
+                    apply_review(r, rv, model, picks[aid])
+                except llm.LLMError as e:
+                    r["review_error"] = str(e)  # the first-pass scoring stands
+                db.update_result(run_id, aid, r)
+
+            list(_executor.map(rev, picks))
         db.update_run(run_id, status="done", finished_at=time.time())
     except Exception as e:
+        traceback.print_exc()
         db.update_run(run_id, status="failed", error=str(e), finished_at=time.time())
+
+
+# ---------- overnight rankings through the Message Batches API (half price) ----------
+
+def _run_batch(run_id: int, d: dict, ids: list[str], refetch: bool, rescore: bool) -> None:
+    """Prepare everything locally, send all Claude requests as one batch, and finish when it ends."""
+    try:
+        db.update_run(run_id, status="analyzing discipline")
+        decomp = ensure_decomposition(d)
+        d = get_discipline(d["id"])
+        db.update_run(run_id, status="preparing batch", discipline_key=d["key"])
+        field_text = f"{d['title']}\n\n{d['description']}"
+        requests: dict[str, dict] = {}
+        state: dict[str, dict] = {}
+        for aid in ids:
+            try:
+                author, works, cache = load_author_works(aid, refetch)
+                formal_match_safe(d, db.get_apella_field(aid))
+                prev = None if rescore else db.find_result(d["key"], aid)
+                if previous_result_valid(prev, works, cache["fetched_at"]):
+                    prev["cache"] = cache
+                    db.save_result(run_id, d["id"], d["key"], aid, prev, None)
+                    continue
+                prep = prepare_scoring(author, works, decomp, field_text)
+                requests[f"j-{aid}"] = prep["judge"]
+                for k, p in enumerate(prep["classify"]):
+                    requests[f"c-{aid}-{k}"] = p
+                state[aid] = {"sim_scores": prep["sim_scores"], "backend": prep["backend"], "apella": prep["apella"],
+                              "digest": prep["digest"], "judge_model": prep["judge"]["model"],
+                              "n_classify": len(prep["classify"]), "cache": cache}
+            except Exception as e:
+                _save_error(run_id, d, aid, e)
+        if requests:
+            batch_id = llm.batch_submit(requests)
+            db.update_run(run_id, batch_json=json.dumps({"phase": "score", "batch_id": batch_id, "state": state}))
+        _batch_continue(run_id)
+    except Exception as e:
+        traceback.print_exc()
+        db.update_run(run_id, status="failed", error=str(e), finished_at=time.time())
+
+
+def _wait_batch(run_id: int, batch_id: str, what: str) -> None:
+    failures = 0
+    while True:
+        try:
+            st = llm.batch_status(batch_id)
+            failures = 0
+        except llm.LLMError:
+            failures += 1  # e.g. the network is down for a while: keep trying for about a day
+            if failures > 1440:
+                raise
+            time.sleep(BATCH_POLL_SECONDS)
+            continue
+        if st["ended"]:
+            return
+        db.update_run(run_id, status=f"batch: {what}, {st['succeeded']} of "
+                                     f"{st['succeeded'] + st['processing'] + st['errored']} answered (usually within 1 h, at most 24 h)")
+        time.sleep(BATCH_POLL_SECONDS)
+
+
+def _batch_continue(run_id: int) -> None:
+    """Carry a batch run on from its saved phase (also after a restart of the app)."""
+    try:
+        run = db.get_run(run_id)
+        d = get_discipline(run["discipline_id"])
+        info = json.loads(run.get("batch_json") or "null")
+        if info and info["phase"] == "score":
+            _wait_batch(run_id, info["batch_id"], "scoring")
+            decomp = llm.FieldDecomposition.model_validate(d["decomposition"])
+            schemas = {}
+            for aid, st in info["state"].items():
+                schemas[f"j-{aid}"] = ("judge", llm.MatchJudgment)
+                for k in range(st["n_classify"]):
+                    schemas[f"c-{aid}-{k}"] = ("classify", llm.InFieldClassification)
+            answers = llm.batch_results(info["batch_id"], schemas)
+            for aid, st in info["state"].items():
+                try:
+                    judgment = answers.get(f"j-{aid}", llm.LLMError("No answer in the batch"))
+                    parts = [answers.get(f"c-{aid}-{k}", llm.LLMError("No answer in the batch")) for k in range(st["n_classify"])]
+                    for x in (judgment, *parts):
+                        if isinstance(x, Exception):
+                            raise x
+                    author, _ = db.get_author(aid)
+                    works = db.get_works(aid)
+                    prep = {**st, "judge": {"model": st["judge_model"]}}
+                    result = finish_scoring(author, works, decomp, prep, judgment, llm.merge_verdicts(works, parts))
+                    result.update(cache=st["cache"], scored_at=time.time(), works_fingerprint=works_fingerprint(works))
+                    db.save_result(run_id, d["id"], d["key"], aid, result, None)
+                except Exception as e:
+                    _save_error(run_id, d, aid, e)
+            run = db.get_run(run_id)
+            results = {r["author_id"]: r["result"] for r in run["results"] if r["status"] == "done"}
+            picks = select_for_review(d, results)
+            if picks:
+                reqs = {f"r-{aid}": review_params(d, aid, results[aid]) for aid in picks}
+                info = {"phase": "review", "batch_id": llm.batch_submit(reqs), "picks": picks}
+                db.update_run(run_id, batch_json=json.dumps(info))
+            else:
+                info = None
+        if info and info["phase"] == "review":
+            _wait_batch(run_id, info["batch_id"], f"reviewing {len(info['picks'])}")
+            answers = llm.batch_results(info["batch_id"], {f"r-{a}": ("review", llm.ReviewJudgment) for a in info["picks"]})
+            run = db.get_run(run_id)
+            results = {r["author_id"]: r["result"] for r in run["results"] if r["status"] == "done"}
+            model = settings.model_for("review")
+            for aid, why in info["picks"].items():
+                r, rv = results.get(aid), answers.get(f"r-{aid}")
+                if r is None:
+                    continue
+                if isinstance(rv, llm.ReviewJudgment):
+                    apply_review(r, rv, model, why)
+                else:
+                    r["review_error"] = str(rv or "No answer in the batch")
+                db.update_result(run_id, aid, r)
+        db.update_run(run_id, status="done", batch_json=None, finished_at=time.time())
+    except Exception as e:
+        traceback.print_exc()
+        db.update_run(run_id, status="failed", error=str(e), finished_at=time.time())
+
+
+def resume_batch_runs() -> None:
+    """At start-up: keep waiting for batch runs that were in progress when the app stopped."""
+    with db.connect() as c:
+        ids = [r[0] for r in c.execute("SELECT id FROM runs WHERE batch_json IS NOT NULL AND status NOT IN ('done', 'failed')")]
+    for rid in ids:
+        threading.Thread(target=_batch_continue, args=(rid,), daemon=True).start()
 
 
 def run_report(run_id: int) -> dict:
@@ -511,7 +832,8 @@ def _write_baseline_notes(run_id: int, baseline_id: str) -> None:
 def mark_interrupted_runs() -> None:
     """Runs live in this process; any left unfinished by a restart are marked as such."""
     with db.connect() as c:
-        c.execute("UPDATE runs SET status = 'interrupted' WHERE status NOT IN ('done', 'failed', 'interrupted')")
+        c.execute("UPDATE runs SET status = 'interrupted' WHERE status NOT IN ('done', 'failed', 'interrupted') "
+                  "AND batch_json IS NULL")
         c.execute("UPDATE runs SET baseline_status = 'interrupted' WHERE baseline_status = 'running'")
 
 
