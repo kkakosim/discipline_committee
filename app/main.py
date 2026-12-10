@@ -415,11 +415,16 @@ def remove_expert(did: int, author_id: str):
     return {"ok": True}
 
 
+@app.get("/api/disciplines/{did}/experts/document")
+def experts_document(did: int):
+    return _guard(experts.justification_document, did)
+
+
 @app.get("/api/disciplines/{did}/experts/export.docx")
 def export_experts(did: int):
     data = _guard(experts.export_docx, did)
     return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    headers={"Content-Disposition": f'attachment; filename="experts-discipline-{did}.docx"'})
+                    headers={"Content-Disposition": f'attachment; filename="experts-justification-discipline-{did}.docx"'})
 
 
 # ---- bulk import ----

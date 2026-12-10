@@ -326,6 +326,14 @@ def test_subject_matter_experts(env):
     text = "\n".join(p.text for p in docx.Document(io.BytesIO(r.content)).paragraphs)
     assert "Αιτιολόγηση ένταξης" in text and "1. Lovelace Ada (Uni)" in text and "Νέο κείμενο." in text
     assert "Προσανατολισμός στη ρομποτική μάθηση." in text and "αφορούν ρομποτική μάθηση." in text
+    assert 'filename="experts-justification-' in r.headers["content-disposition"]
+    # The same document for review on the page.
+    j = c.get(f"/api/disciplines/{d['id']}/experts/document").json()
+    assert j["title"].startswith("Αιτιολόγηση ένταξης") and j["discipline_title"] == d["title"]
+    assert j["summary_bullets"] == ["Προσανατολισμός στη ρομποτική μάθηση."] or "Προσανατολισμός στη ρομποτική μάθηση." in j["summary_bullets"]
+    e0 = j["experts"][0]
+    assert e0["heading"] == "1. Lovelace Ada (Uni)" and e0["justification"] == "Νέο κείμενο." and e0["edited"] is True
+    assert "αφορούν ρομποτική μάθηση." in j["intro"]
     c.delete(f"/api/disciplines/{d['id']}/experts/A1")
     assert c.get(f"/api/disciplines/{d['id']}/experts").json()["results"] == []
 

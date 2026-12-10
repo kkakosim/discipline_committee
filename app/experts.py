@@ -192,39 +192,54 @@ def _thousands(n: int) -> str:
     return f"{n:,}".replace(",", ".")
 
 
-def export_docx(did: int) -> bytes:
-    """Word document in the structure of the committee template."""
-    from docx import Document
-    from docx.shared import Pt
-
+def justification_document(did: int) -> dict:
+    """The experts' justification as structured content: what the Word file holds and the page shows."""
     d = service.get_discipline(did)
     experts = [e for e in db.list_experts(did) if e["status"] == "done"]
     summary = greek_summary(d)
     today = dt.date.today()
-
-    doc = Document()
-    style = doc.styles["Normal"]
-    style.font.name = "Calibri"
-    style.font.size = Pt(11)
     kinds = {e.get("elector_type") for e in experts}
     who = "εξωτερικών εκλεκτόρων" if kinds == {"external"} else "εσωτερικών εκλεκτόρων" if kinds == {"internal"} else "εκλεκτόρων"
-    doc.add_heading(f"Αιτιολόγηση ένταξης {who} ίδιου γνωστικού αντικειμένου", level=1)
-    p = doc.add_paragraph()
-    p.add_run("Γνωστικό αντικείμενο: ").bold = True
-    p.add_run(f"«{d['title']}».")
-    doc.add_paragraph().add_run("Συνοπτική περιγραφή του γνωστικού αντικειμένου:").bold = True
-    for b in summary["summary_bullets"]:
-        doc.add_paragraph(b, style="List Bullet")
-    doc.add_paragraph(
+    intro = (
         f"Προτείνεται η ένταξη των παρακάτω {'εξωτερικών ' if kinds == {'external'} else 'εσωτερικών ' if kinds == {'internal'} else ''}μελών στους εκλέκτορες ίδιου γνωστικού αντικειμένου. "
         f"Τα βιβλιομετρικά στοιχεία προέρχονται από τη βάση OpenAlex ({GREEK_MONTHS[today.month - 1]} {today.year}). "
         f"Ως έργο εντός του γνωστικού αντικειμένου μετρήθηκαν οι δημοσιεύσεις που {summary['counting_criterion'].rstrip('.')}. "
         "Η καταμέτρηση στηρίχθηκε στους τίτλους και στα περιοδικά δημοσίευσης."
     )
+    sections = []
     for i, e in enumerate(experts, 1):
+        name = e["heading_name"] or e["author"].get("name") or e["author_id"]
         inst = e.get("heading_institution") or (e["author"].get("institutions") or [""])[0]
-        doc.add_heading(f"{i}. {e['heading_name'] or e['author'].get('name')}" + (f" ({inst})" if inst else ""), level=2)
-        doc.add_paragraph(e["justification"] or "")
+        sections.append({"number": i, "author_id": e["author_id"], "name": name, "institution": inst or "",
+                         "heading": f"{i}. {name}" + (f" ({inst})" if inst else ""),
+                         "justification": e["justification"] or "", "edited": bool(e["edited"]),
+                         "indicative": [{"reference": r["reference"], "doi": r.get("doi")} for r in e["indicative"]]})
+    return {"discipline_id": did, "title": f"Αιτιολόγηση ένταξης {who} ίδιου γνωστικού αντικειμένου",
+            "discipline_title": d["title"], "summary_bullets": summary["summary_bullets"], "intro": intro,
+            "experts": sections}
+
+
+def export_docx(did: int) -> bytes:
+    """Word document in the structure of the committee template (same content as justification_document)."""
+    from docx import Document
+    from docx.shared import Pt
+
+    j = justification_document(did)
+    doc = Document()
+    style = doc.styles["Normal"]
+    style.font.name = "Calibri"
+    style.font.size = Pt(11)
+    doc.add_heading(j["title"], level=1)
+    p = doc.add_paragraph()
+    p.add_run("Γνωστικό αντικείμενο: ").bold = True
+    p.add_run(f"«{j['discipline_title']}».")
+    doc.add_paragraph().add_run("Συνοπτική περιγραφή του γνωστικού αντικειμένου:").bold = True
+    for b in j["summary_bullets"]:
+        doc.add_paragraph(b, style="List Bullet")
+    doc.add_paragraph(j["intro"])
+    for e in j["experts"]:
+        doc.add_heading(e["heading"], level=2)
+        doc.add_paragraph(e["justification"])
         doc.add_paragraph().add_run("Ενδεικτικές δημοσιεύσεις:").bold = True
         for ref in e["indicative"]:
             doc.add_paragraph(ref["reference"], style="List Bullet")

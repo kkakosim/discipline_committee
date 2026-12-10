@@ -45,8 +45,9 @@ match a scientific discipline.
 - **Filter and sort.** Researcher lists filter as you type (names and affiliations, Greek or Latin,
   accents ignored) and sort by surname; the listing has an "Experts only" filter.
 - **Subject matter experts.** Per discipline, tick **Expert** on researchers in the listing. Each gets a Greek justification in the committee template's structure (paper counts, share
-  in the discipline, citations, 5 indicative publications), editable, and the list downloads as a
-  Word document. Every researcher can carry their formal APELLA subject.
+  in the discipline, citations, 5 indicative publications). **Review Experts' Justification** shows the
+  whole document on the page, where signed-in users correct the texts and can print or save it as PDF;
+  **Download Experts' Justification** gives the same document as an editable Word file. Every researcher can carry their formal APELLA subject.
 - **Screen a large pool.** Before ranking, **Screen pool** compares every researcher's stored papers with
   the discipline (free) and rates short profiles of those who pass with the cheapest model (cents for
   hundreds). You tick and confirm a shortlist; rankings and re-scoring then cover only it.

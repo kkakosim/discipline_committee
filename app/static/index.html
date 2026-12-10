@@ -75,6 +75,16 @@
   .balance { display:flex; gap:16px; align-items:center; margin:8px 0 6px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; }
   .balance svg { flex:none; touch-action:none; cursor:crosshair; user-select:none; }
   .copy { font-size:13px; color:#555; text-decoration:none; } .copy:hover { text-decoration:underline; }
+  #docView { position:fixed; inset:0; background:#eef0f3; z-index:40; overflow:auto; }
+  #docView .docbar { position:sticky; top:0; display:flex; gap:10px; align-items:center; flex-wrap:wrap; background:#fff; border-bottom:1px solid #ddd; padding:10px 18px; z-index:1; }
+  #docView .docpage { background:#fff; max-width:800px; margin:20px auto 40px; padding:40px 56px; box-shadow:0 2px 10px rgba(0,0,0,.08); font-family:Calibri, "Segoe UI", Arial, sans-serif; font-size:15px; line-height:1.5; }
+  #docView .docpage h1 { font-size:21px; } #docView .docpage h2 { font-size:17px; margin-top:26px; }
+  #docView section { border:none; border-radius:0; padding:0; margin:0; box-shadow:none; background:none; }
+  #docView textarea { width:100%; box-sizing:border-box; font:inherit; padding:8px; }
+  body.docopen { overflow:hidden; }
+  @media print { body.docopen > *:not(#docView) { display:none !important; } body.docopen { overflow:visible; }
+    #docView { position:static; background:none; overflow:visible; } #docView .noprint { display:none !important; }
+    #docView .docpage { box-shadow:none; margin:0; padding:0; max-width:none; } }
   .modal { position:fixed; inset:0; background:rgba(0,0,0,.35); display:flex; align-items:center; justify-content:center; z-index:50; }
   .modal > div { background:#fff; border-radius:10px; padding:20px 22px; width:320px; box-shadow:0 10px 30px rgba(0,0,0,.2); }
   .modal input { width:100%; box-sizing:border-box; padding:8px; margin:10px 0; font:inherit; }
@@ -341,7 +351,7 @@ async function showDiscipline(id, runId) {
     <section id="runSec" hidden>
       <div class="spread">
         <div><h4 id="runTitle">Ranking</h4><div class="meta ed">Tick <b>Expert</b> to mark a subject matter expert of this discipline, and set Internal / External. <b>Generate texts</b> then writes the Greek justifications (committee template) for all new or changed experts in one go; open a researcher to read and edit it.</div></div>
-        <div class="row"><button class="btn small ed" id="genBtn" hidden></button><button class="btn sec small" id="xlsxBtn" style="white-space:nowrap" hidden>Download ranking (Excel)</button><button class="btn sec small" id="docxBtn" style="white-space:nowrap" hidden>Download experts (Word)</button>
+        <div class="row"><button class="btn small ed" id="genBtn" hidden></button><button class="btn sec small" id="xlsxBtn" style="white-space:nowrap" hidden>Download ranking (Excel)</button><button class="btn sec small" id="docReviewBtn" style="white-space:nowrap" hidden title="Read the whole justification document here, correct the texts, then download or print it">Review Experts' Justification</button><button class="btn sec small" id="docxBtn" style="white-space:nowrap" hidden title="Word file (.docx): opens in Word, LibreOffice or Google Docs and stays editable">Download Experts' Justification</button>
         <select id="runPick" ${d.runs.length ? "" : "hidden"}>${d.runs.map(r => `<option value="${r.id}">${fmtDate(r.created_at)} · ${r.total} researchers · ${esc(r.status)}${r.discipline_key && r.discipline_key !== d.key ? " · older text" : ""}</option>`).join("")}</select></div>
       </div>
       <div class="balance">
@@ -435,12 +445,66 @@ async function showDiscipline(id, runId) {
   $("runPick").onchange = () => loadRun(+$("runPick").value);
   $("discBtn").onclick = discover;
   $("docxBtn").onclick = () => { window.location.href = `/api/disciplines/${d.id}/experts/export.docx`; };
+  $("docReviewBtn").onclick = () => openJustification(d.id);
   state.run = null; state.experts = {};
   drawTriangle(); drawSubagg();
   const first = runId || d.runs[0]?.id;
   if (first) await loadRun(first);
   loadExperts();
 }
+
+// ---------- experts' justification: review online ----------
+// The same content as the Word file, laid out as a document. Signed-in users can correct each text in place;
+// the Word download and the page always show the saved texts.
+async function openJustification(did) {
+  let j;
+  try { j = await api(`/api/disciplines/${did}/experts/document`); } catch (e) { alertInline($("runSec"), e.message); return; }
+  closeJustification();
+  const v = document.createElement("div");
+  v.id = "docView";
+  v.innerHTML = `<div class="docbar noprint"><b>Experts' Justification</b><span class="meta">${state.canEdit ? "Click Edit under a researcher to correct the text; saved texts go into the download." : "Read only: sign in to correct the texts."}</span>
+      <span style="flex:1"></span><button class="btn sec small" id="docPrint" title="Print, or choose 'Save as PDF' in the print dialog">Print / PDF</button>
+      <button class="btn small" id="docDl">Download (Word)</button><button class="btn sec small" id="docClose">Close</button></div>
+    <article class="docpage">
+      <h1>${esc(j.title)}</h1>
+      <p><b>Γνωστικό αντικείμενο:</b> «${esc(j.discipline_title)}».</p>
+      <p><b>Συνοπτική περιγραφή του γνωστικού αντικειμένου:</b></p>
+      <ul>${j.summary_bullets.map(b => `<li>${esc(b)}</li>`).join("")}</ul>
+      <p>${esc(j.intro)}</p>
+      ${j.experts.length ? j.experts.map(e => `<section data-aid="${esc(e.author_id)}">
+        <h2>${esc(e.heading)}</h2>
+        <div data-show>${esc(e.justification).split(/\n+/).map(t => `<p>${t}</p>`).join("")}</div>
+        <div data-edit hidden><textarea>${esc(e.justification)}</textarea></div>
+        <div class="row noprint ed" style="margin:4px 0 8px">${e.edited ? `<span class="meta">Edited by hand</span>` : ""}<button class="btn sec small" data-docedit>Edit</button><button class="btn small" data-docsave hidden>Save</button><button class="btn sec small" data-doccancel hidden>Cancel</button><span class="err"></span></div>
+        <p><b>Ενδεικτικές δημοσιεύσεις:</b></p>
+        <ul>${e.indicative.map(r => `<li>${r.doi ? `<a href="${esc(r.doi)}" target="_blank" rel="noopener">${esc(r.reference)}</a>` : esc(r.reference)}</li>`).join("")}</ul>
+      </section>`).join("") : `<p class="meta">No expert has a finished text yet.</p>`}
+    </article>`;
+  document.body.appendChild(v);
+  document.body.classList.add("docopen");
+  $("docClose").onclick = closeJustification;
+  $("docDl").onclick = () => { window.location.href = `/api/disciplines/${did}/experts/export.docx`; };
+  $("docPrint").onclick = () => window.print();
+  v.querySelectorAll("section[data-aid]").forEach(sec => {
+    const show = sec.querySelector("[data-show]"), edit = sec.querySelector("[data-edit]"), ta = edit.querySelector("textarea");
+    const [bEdit, bSave, bCancel] = ["[data-docedit]", "[data-docsave]", "[data-doccancel]"].map(q => sec.querySelector(q));
+    const mode = on => { show.hidden = on; edit.hidden = !on; bEdit.hidden = on; bSave.hidden = bCancel.hidden = !on; if (on) { ta.style.height = Math.max(160, ta.scrollHeight + 8) + "px"; ta.focus(); } };
+    bEdit.onclick = () => mode(true);
+    bCancel.onclick = () => { ta.value = ta.defaultValue; mode(false); };
+    bSave.onclick = async () => {
+      bSave.disabled = true; sec.querySelector(".err").textContent = "";
+      try {
+        await api(`/api/disciplines/${did}/experts/${sec.dataset.aid}`, { method: "PUT", json: { justification: ta.value } });
+        ta.defaultValue = ta.value;
+        show.innerHTML = esc(ta.value).split(/\n+/).map(t => `<p>${t}</p>`).join("");
+        mode(false); loadExperts();
+      } catch (e) { sec.querySelector(".err").textContent = e.message; }
+      bSave.disabled = false;
+    };
+  });
+}
+function closeJustification() { $("docView")?.remove(); document.body.classList.remove("docopen"); }
+document.addEventListener("keydown", ev => { if (ev.key === "Escape" && $("docView") && !document.querySelector("#docView textarea:focus")) closeJustification(); });
 
 // ---------- subject matter experts ----------
 let expTimer = null;
@@ -452,7 +516,7 @@ async function loadExperts() {
   try { list = (await api(`/api/disciplines/${did}/experts`)).results; } catch (e) { alertInline($("runSec"), e.message); return; }
   if (state.view !== "disc" || state.disc.id !== did || !$("runBody")) return;
   state.experts = Object.fromEntries(list.map((e, i) => [e.author_id, { ...e, order: i }]));
-  $("docxBtn").hidden = !list.some(e => e.status === "done");
+  $("docxBtn").hidden = $("docReviewBtn").hidden = !list.some(e => e.status === "done");
   updateGenerateButton(list);
   renderListing();
   if (list.some(e => e.status === "queued" || e.status === "running")) expTimer = setTimeout(loadExperts, 3000);

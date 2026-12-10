@@ -228,7 +228,8 @@ All bodies are JSON. Errors: `404` not found, `422` validation, `502` OpenAlex o
 | `POST /api/disciplines/{id}/experts/{author_id}/regenerate` | | Recomputes statistics and rewrites the text (discards hand edits). |
 | `PUT /api/disciplines/{id}/experts/{author_id}` | `{heading_name?, heading_institution?, justification?}` | Saves hand edits; sets `edited`. |
 | `DELETE /api/disciplines/{id}/experts/{author_id}` | | Unmarks. |
-| `GET /api/disciplines/{id}/experts/export.docx` | | Word document of all finished experts. |
+| `GET /api/disciplines/{id}/experts/export.docx` | | Word document of all finished experts ("Download Experts' Justification"; file `experts-justification-discipline-{id}.docx`). |
+| `GET /api/disciplines/{id}/experts/document` | | The same content as JSON (`title`, `discipline_title`, `summary_bullets`, `intro`, `experts[] {number, author_id, name, institution, heading, justification, edited, indicative[] {reference, doi}}`) for **Review Experts' Justification**: the page shows it as a document, signed-in users correct each text in place (saved with `PUT .../experts/{author_id}`, so the download follows), and **Print / PDF** prints only the document. Public, like the download. |
 
 Discipline object: `id, title, description, decomposition (FieldDecomposition or null),
 decomposition_key, created_at, updated_at` (timestamps are Unix seconds).
