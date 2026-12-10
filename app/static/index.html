@@ -1,0 +1,1322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Researcher-to-discipline matcher</title>
+<style>
+  :root { --fg:#1d2330; --muted:#5d6675; --line:#dde1e7; --accent:#2457c5; --accent-soft:#eef3fd; --bg:#f6f7f9; --ok:#1f8a4c; --mid:#c78a10; --low:#b8402f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; color:var(--fg); background:var(--bg); }
+  header { padding:14px 24px; border-bottom:1px solid var(--line); background:#fff; display:flex; justify-content:space-between; align-items:baseline; gap:16px; }
+  header h1 { font-size:18px; margin:0; } header .meta { font-size:13px; }
+  .layout { display:grid; grid-template-columns:270px 1fr; min-height:calc(100vh - 53px); }
+  nav { border-right:1px solid var(--line); background:#fff; padding:16px; }
+  nav h3 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:16px 0 6px; }
+  nav h3:first-child { margin-top:0; }
+  .navitem { display:block; width:100%; text-align:left; background:none; color:var(--fg); border:0; padding:7px 10px; border-radius:6px; cursor:pointer; font:inherit; }
+  .navitem:hover { background:var(--bg); } .navitem.active { background:var(--accent-soft); color:var(--accent); font-weight:600; }
+  main { padding:24px; max-width:1000px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:16px; }
+  h2 { font-size:20px; margin:0 0 6px; } h4 { font-size:15px; margin:0 0 10px; }
+  input[type=text], textarea { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:7px; font:inherit; }
+  textarea { min-height:140px; resize:vertical; }
+  button.btn { background:var(--accent); color:#fff; border:0; border-radius:7px; padding:8px 14px; font:inherit; cursor:pointer; }
+  button.btn.sec { background:#fff; color:var(--fg); border:1px solid var(--line); }
+  button.btn.danger { background:#fff; color:var(--low); border:1px solid var(--line); }
+  button.btn.small { padding:4px 10px; font-size:13px; }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; } .row .grow { flex:1; min-width:200px; }
+  .spread { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+  .meta { color:var(--muted); font-size:13px; } .err { color:var(--low); margin-top:8px; font-size:14px; }
+  .banner.ok { background:#e9f6ee; border-color:#b9e0c6; }
+  .desc { white-space:pre-wrap; margin:8px 0 0; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .chip { background:var(--bg); border:1px solid var(--line); border-radius:999px; padding:3px 10px; font-size:13px; }
+  table { width:100%; border-collapse:collapse; }
+  th { text-align:left; font-size:12px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; padding:6px 8px; border-bottom:1px solid var(--line); }
+  td { padding:8px; border-bottom:1px solid var(--line); vertical-align:top; font-size:14px; }
+  tr.click { cursor:pointer; } tr.click:hover td { background:#fafbfc; }
+  .pct { font-weight:700; font-size:16px; }
+  .bar { height:7px; background:#e9ecf1; border-radius:4px; overflow:hidden; margin:4px 0; min-width:60px; } .bar > div { height:100%; }
+  .minibars { display:grid; gap:2px; min-width:180px; } .minibars .lbl { font-size:12px; color:var(--muted); display:flex; justify-content:space-between; gap:6px; }
+  .detail td { background:#fbfcfd; }
+  .sa { padding:10px 0; border-top:1px solid var(--line); } .sa:first-child { border-top:0; }
+  .ev { font-size:13px; margin:6px 0 0 18px; padding:0; }
+  .progress { height:10px; background:#e9ecf1; border-radius:5px; overflow:hidden; margin:8px 0; } .progress > div { height:100%; background:var(--accent); transition:width .4s; }
+  .choice { display:flex; flex-direction:column; gap:6px; margin:6px 0 12px; } .choice label { display:flex; gap:8px; align-items:center; }
+  .picklist { max-height:220px; overflow:auto; border:1px solid var(--line); border-radius:7px; padding:6px 10px; margin:4px 0 0 24px; }
+  .picklist label { display:flex; gap:8px; padding:3px 0; font-size:14px; }
+  .empty { color:var(--muted); padding:8px 0; }
+  .badge { display:inline-block; font-size:11px; font-weight:600; padding:1px 7px; border-radius:999px; margin-left:6px; vertical-align:2px; }
+  .badge.base { background:#2457c5; color:#fff; } .badge.above { background:#e3f4ea; color:var(--ok); }
+  .banner { background:var(--accent-soft); border:1px solid #cddbf7; border-radius:8px; padding:10px 12px; margin:6px 0 12px; font-size:14px; }
+  tr.rel td { border-top:0; padding-top:0; } .rel-box { background:#f3faf6; border-left:3px solid var(--ok); padding:8px 10px; border-radius:4px; font-size:14px; }
+  tr.cut td { border-bottom:2px dashed #9bb3e6; padding:0; height:0; }
+  .expert { border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin-top:12px; }
+  .expert textarea { min-height:170px; font-size:14px; }
+  .warn { color:var(--mid); font-weight:600; }
+  .badge.no { background:#fdecea; color:#b3261e; } .badge.unk { background:#eef0f3; color:#555; }
+  .listctl { margin:6px 0 10px; } .listctl input[type=search] { flex:1; padding:6px 9px; font-size:13px; }
+  .listctl select { font-size:13px; padding:5px; } .sorted tr.cut { display:none; }
+  .legal { margin:6px 0; font-size:13px; } .legal ul { margin:4px 0 0 18px; padding:0; }
+  .etype { font-size:12px; padding:2px 4px; width:auto; }
+  .rowctl { display:flex; gap:12px; align-items:center; margin:4px 0 2px; } .rowctl .etype { margin-left:0 !important; }
+  .xtoggle { display:flex; gap:4px; align-items:center; cursor:pointer; }
+  .apella { display:flex; gap:6px; align-items:center; margin:6px 0; } .apella input { flex:1; padding:5px 8px; font-size:13px; }
+  .cand { display:flex; gap:8px; align-items:flex-start; padding:6px 8px; border:1px solid var(--line); border-radius:7px; margin-bottom:6px; cursor:pointer; }
+  .cand:hover { border-color:var(--accent); } .cand.sel { border-color:var(--accent); background:var(--accent-soft); }
+  .cand input { margin-top:4px; } .imp-row td { vertical-align:top; } .imp-row.done td { opacity:.6; }
+  .score { font-size:12px; font-weight:600; color:var(--muted); }
+  .stickybar { position:sticky; top:0; background:#fff; z-index:2; padding:10px 0; border-bottom:1px solid var(--line); margin-bottom:8px; }
+  select { font:inherit; padding:4px 6px; border-radius:6px; border:1px solid var(--line); }
+  body.readonly .ed { display:none !important; }
+  body.readonly .ro { pointer-events:none; opacity:.6; }
+  .balance { display:flex; gap:16px; align-items:center; margin:8px 0 6px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; }
+  .balance svg { flex:none; touch-action:none; cursor:crosshair; user-select:none; }
+  .copy { font-size:13px; color:#555; text-decoration:none; } .copy:hover { text-decoration:underline; }
+  #docView { position:fixed; inset:0; background:#eef0f3; z-index:40; overflow:auto; }
+  #docView .docbar { position:sticky; top:0; display:flex; gap:10px; align-items:center; flex-wrap:wrap; background:#fff; border-bottom:1px solid #ddd; padding:10px 18px; z-index:1; }
+  #docView .docpage { background:#fff; max-width:800px; margin:20px auto 40px; padding:40px 56px; box-shadow:0 2px 10px rgba(0,0,0,.08); font-family:Calibri, "Segoe UI", Arial, sans-serif; font-size:15px; line-height:1.5; }
+  #docView .docpage h1 { font-size:21px; } #docView .docpage h2 { font-size:17px; margin-top:26px; }
+  #docView section { border:none; border-radius:0; padding:0; margin:0; box-shadow:none; background:none; }
+  #docView textarea { width:100%; box-sizing:border-box; font:inherit; padding:8px; }
+  body.docopen { overflow:hidden; }
+  @media print { body.docopen > *:not(#docView) { display:none !important; } body.docopen { overflow:visible; }
+    #docView { position:static; background:none; overflow:visible; } #docView .noprint { display:none !important; }
+    #docView .docpage { box-shadow:none; margin:0; padding:0; max-width:none; } }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.35); display:flex; align-items:center; justify-content:center; z-index:50; }
+  .modal > div { background:#fff; border-radius:10px; padding:20px 22px; width:320px; box-shadow:0 10px 30px rgba(0,0,0,.2); }
+  .modal input { width:100%; box-sizing:border-box; padding:8px; margin:10px 0; font:inherit; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Researcher-to-discipline matcher</h1>
+  <div class="row"><span class="meta" id="statusLine"></span><a class="copy" href="https://kkakosim.github.io" target="_blank" rel="noopener">© Konstantinos E Kakosimos</a><button class="btn sec small" id="authBtn" hidden></button></div>
+</header>
+<div class="layout">
+  <nav>
+    <h3>Disciplines</h3>
+    <div id="discList"></div>
+    <button class="navitem ed" id="newDiscBtn">+ New discipline</button>
+    <h3>Researchers</h3>
+    <button class="navitem" id="poolNav">Researcher pool</button>
+    <h3 class="ed">Admin</h3>
+    <button class="navitem ed" id="setNav">Settings</button>
+  </nav>
+  <main id="main"></main>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const COLORS = { red_below: 35, green_from: 70 };
+const color = (v) => v >= COLORS.green_from ? "var(--ok)" : v >= COLORS.red_below ? "var(--mid)" : "var(--low)";
+const fmtDate = (t) => t ? new Date(t * 1000).toLocaleString() : "";
+const state = { view: null, disc: null, pool: [], disciplines: [], pollTimer: null, run: null, open: new Set(), lists: {} };
+
+// ---------- list filter and sort (Greek and Latin spellings, accents ignored) ----------
+const GR = { "ου": "ou", "αυ": "av", "ευ": "ev", "ηυ": "iv", "γγ": "ng", "γκ": "gk", "μπ": "b", "ντ": "nt", "θ": "th", "χ": "ch", "ψ": "ps", "ξ": "x",
+  "α": "a", "β": "v", "γ": "g", "δ": "d", "ε": "e", "ζ": "z", "η": "i", "ι": "i", "κ": "k", "λ": "l", "μ": "m", "ν": "n", "ο": "o",
+  "π": "p", "ρ": "r", "σ": "s", "ς": "s", "τ": "t", "υ": "y", "φ": "f", "ω": "o" };
+const GR_RE = new RegExp(Object.keys(GR).sort((a, b) => b.length - a.length).join("|"), "g");
+function fold(t) {
+  // One spelling for both scripts: "Κοκκόρης" and "Kokkoris" both become "kokkoris".
+  return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(GR_RE, m => GR[m]).replace(/ph/g, "f").replace(/y/g, "i").replace(/mp/g, "b").replace(/[^a-z0-9]+/g, " ").trim();
+}
+function surnameKey(name) { const p = String(name || "").trim().split(/\s+/); return fold(p[p.length - 1] + " " + p.slice(0, -1).join(" ")); }
+function itemAttrs(name, texts, order, expert = false, etype = "", scores = null) {
+  const sc = k => scores && scores[k] != null ? scores[k] : -1;
+  return `data-item data-expert="${expert ? 1 : 0}" data-etype-v="${etype || "none"}" data-order="${order}" data-s-combined="${sc("combined")}" data-s-formal="${sc("formal")}" data-s-subareas="${sc("subareas")}" data-s-articles="${sc("articles")}" data-s-broad="${sc("articles_broad")}" data-sort="${esc(surnameKey(name))}" data-search="${esc(fold([name, ...texts.flat()].filter(Boolean).join(" ")))}"`;
+}
+const SCORE_SORTS = [["combined", "Combined score"], ["formal", "Formal title (APELLA)"], ["subareas", "Subarea analysis"], ["articles", "Article share"], ["broad", "Core + adjacent share"]];
+function listControls(id, defaultLabel, expertsFilter = false, etypeFilter = expertsFilter, scoreSorts = false) {
+  const st = state.lists[id] || (state.lists[id] = { q: "", sort: scoreSorts ? "combined" : "default", experts: "all", etype: "all" });
+  return `<div class="row listctl" data-list="${id}"><input type="search" placeholder="Filter by name or affiliation (Greek or Latin)" value="${esc(st.q)}">
+    <select>${scoreSorts ? SCORE_SORTS.map(([v, l]) => `<option value="${v}">Sort: ${l}</option>`).join("") : `<option value="default">${esc(defaultLabel)}</option>`}<option value="name">Surname A–Z</option><option value="name-desc">Surname Z–A</option></select>
+    ${expertsFilter ? `<select data-xf><option value="all">Experts and relevant</option><option value="expert">Subject matter experts</option><option value="relevant">Relevant only (not experts)</option></select>` : ""}
+    ${etypeFilter ? `<select data-tf><option value="all">Internal and external</option><option value="internal">Internal</option><option value="external">External</option><option value="none">Type not set</option></select>` : ""}
+    <span class="meta" data-count></span></div>`;
+}
+function bindListControls(id, root) {
+  const box = document.querySelector(`[data-list="${id}"]`); if (!box) return;
+  const st = state.lists[id], [inp, sel] = [box.querySelector("input"), box.querySelector("select")];
+  sel.value = st.sort;
+  inp.oninput = () => { st.q = inp.value; applyList(id, root()); };
+  sel.onchange = () => { st.sort = sel.value; applyList(id, root()); };
+  const xf = box.querySelector("[data-xf]"); if (xf) { xf.value = st.experts; xf.onchange = () => { st.experts = xf.value; applyList(id, root()); }; }
+  const tf = box.querySelector("[data-tf]"); if (tf) { tf.value = st.etype; tf.onchange = () => { st.etype = tf.value; applyList(id, root()); }; }
+  applyList(id, root());
+}
+function applyList(id, root) {
+  const st = state.lists[id], box = document.querySelector(`[data-list="${id}"]`);
+  if (!st || !root) return;
+  const items = [...root.querySelectorAll("[data-item]")];
+  const words = fold(st.q).split(" ").filter(Boolean);
+  let shown = 0;
+  items.forEach(el => { const ok = words.every(w => el.dataset.search.includes(w)) 
+      && (st.experts === "all" || !st.experts || (st.experts === "expert") === (el.dataset.expert === "1"))
+      && (!st.etype || st.etype === "all" || el.dataset.etypeV === st.etype); el.hidden = !ok; el.style.display = ok ? "" : "none"; shown += ok; });
+  const byScore = SCORE_SORTS.some(([v]) => v === st.sort);
+  const key = st.sort === "default" ? (el => +el.dataset.order) : byScore ? (el => -(+el.dataset["s" + st.sort[0].toUpperCase() + st.sort.slice(1)])) : (el => el.dataset.sort);
+  const sorted = [...items].sort((a, b) => { const x = key(a), y = key(b); const c = typeof x === "number" ? (x - y || +a.dataset.order - +b.dataset.order) : x.localeCompare(y); return st.sort === "name-desc" ? -c : c; });
+  sorted.forEach(el => el.parentNode.appendChild(el));
+  // The baseline cut line belongs to the subarea order.
+  root.classList.toggle("sorted", st.sort !== "default" && st.sort !== "subareas");
+  if (box) box.querySelector("[data-count]").textContent = shown < items.length ? `${shown} of ${items.length}` : "";
+}
+
+// ---------- legal criteria for same-subject electors ----------
+const LEGAL_SHORT = { identity: "Same subject: identical APELLA subject", internal_50: "Same subject: internal, ≥50% of work",
+  external_field: "Same subject: external, same field", not_met: "Same-subject criteria not met", type_missing: "Set internal / external" };
+function legalBadge(l) {
+  if (!l) return "";
+  const cls = l.qualifies ? "above" : l.path === "type_missing" ? "unk" : "no";
+  return `<span class="badge ${cls}" title="${esc(l.reason || l.label)}">${esc(l.short ? "Same subject " + l.short : LEGAL_SHORT[l.path])}</span>`;
+}
+function legalDetail(l, aid) {
+  if (!l) return "";
+  const sfBasis = { formal: "from the APELLA subject's match to the discipline", parent: "AI: the APELLA subject is a broader subject that contains the discipline; not yet confirmed (see grey-zone subjects)",
+    parent_confirmed: "the committee confirmed the APELLA subject contains the discipline", parent_rejected: "the committee ruled the APELLA subject does not contain the discipline",
+    manual: "set by the committee", work: "judged from the work (no APELLA subject)" }[l.same_field_basis] || "";
+  const ov = l.same_field_basis === "manual" ? (l.same_scientific_field ? "yes" : "no") : "";
+  const override = aid ? `<div class="row ed" style="margin-top:4px" onclick="event.stopPropagation()"><span class="meta">Committee override of “same scientific field”:</span>
+      <select data-sfv="${esc(aid)}"><option value="" ${ov ? "" : "selected"}>automatic</option><option value="yes" ${ov === "yes" ? "selected" : ""}>yes, same field</option><option value="no" ${ov === "no" ? "selected" : ""}>no, not same field</option></select>
+      <input data-sfn="${esc(aid)}" placeholder="Justification (kept on record)" value="${esc(l.same_field_basis === "manual" ? l.same_field_note || "" : "")}" style="min-width:260px">
+      <button class="btn sec small" data-sfsave="${esc(aid)}">Save</button><span class="err" data-sferr="${esc(aid)}"></span></div>` : "";
+  const yes = v => v === true ? "yes" : v === false ? "no" : "not judged";
+  return `<div class="legal"><b>Legal criteria:</b> ${esc(l.label)} <span class="meta">(${esc(l.label_el)})</span>${l.reason ? `<div><b>Why:</b> ${esc(l.reason)}</div>` : ""}<ul>
+    <li>Elector type: ${esc(l.elector_type === "internal" ? "internal (member of the department)" : l.elector_type === "external" ? "external" : "not set")}</li>
+    <li>APELLA subject: ${l.apella_field ? "«" + esc(l.apella_field) + "»" + (l.literal_identity ? `, counts as identical to the discipline (${esc({ literal: "same wording", translation: "same title, translated", near: "near-identical wording" }[l.identity_basis] || "same wording")})` : ", does not count as identical to the discipline") : "not entered"}</li>
+    <li>Papers counted in the discipline: ${l.in_field_publications} (${l.in_field_percent}% of the papers checked)${l.core_publications != null ? ` · ${l.core_publications} core, ${l.adjacent_publications} adjacent; this discipline counts ${l.share_basis === "broad" ? "core + adjacent" : "core only"}` : ""}${l.extensive_record ? "" : ` · fewer than ${l.extensive_min_papers}, so not an extensive record`}</li>
+    <li>Same scientific field: ${yes(l.same_scientific_field)}${sfBasis ? ` <span class="meta">(${esc(sfBasis)}${l.same_field_note ? ": " + esc(l.same_field_note) : ""})</span>` : ""}${l.same_field_reason ? " · " + esc(l.same_field_reason) : ""}${override}</li>
+    ${l.stale ? `<li class="warn">The APELLA subject changed after this assessment: re-score or regenerate to update the same-field judgment.</li>` : ""}</ul></div>`;
+}
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest && ev.target.closest("[data-sfsave]"); if (!b) return;
+  ev.stopPropagation();
+  const aid = b.dataset.sfsave, v = document.querySelector(`[data-sfv="${aid}"]`).value, note = document.querySelector(`[data-sfn="${aid}"]`).value;
+  try {
+    await api(`/api/disciplines/${state.disc.id}/authors/${aid}/same_field`, { method: "PUT", json: { value: v === "" ? null : v === "yes", note } });
+    rerender();
+  } catch (e) { document.querySelector(`[data-sferr="${aid}"]`).textContent = e.message; }
+}, true);
+function electorSelect(id, value) {
+  return `<select class="etype ro" style="margin-left:6px" onclick="event.stopPropagation()" data-etype="${esc(id)}" title="Internal: member of the department; external: from another institution or department">
+    <option value="" ${value ? "" : "selected"}>Internal / External?</option><option value="internal" ${value === "internal" ? "selected" : ""}>Internal</option><option value="external" ${value === "external" ? "selected" : ""}>External</option></select>`;
+}
+function bindElectorSelects(root, after) {
+  root.querySelectorAll("select[data-etype]").forEach(sel => sel.onchange = async (ev) => {
+    ev.stopPropagation();
+    try { await api(`/api/disciplines/${state.disc.id}/authors/${sel.dataset.etype}/elector_type`, { method: "PUT", json: { elector_type: sel.value || null } });
+      const it = sel.closest("[data-item]"); if (it) it.dataset.etypeV = sel.value || "none";
+      if (state.disc?.elector_types) state.disc.elector_types[sel.dataset.etype] = sel.value || null;
+      after && after(); }
+    catch (e) { alertInline(sel.parentNode, e.message); }
+  });
+  root.querySelectorAll("select[data-etype]").forEach(sel => sel.onclick = ev => ev.stopPropagation());
+}
+
+async function api(path, opts = {}) {
+  if (opts.json !== undefined) { opts.body = JSON.stringify(opts.json); opts.headers = { "Content-Type": "application/json" }; delete opts.json; }
+  let r = await fetch(path, opts);
+  if (r.status === 401 && !opts._retried && path !== "/api/login" && await signIn()) { opts._retried = true; r = await fetch(path, opts); }
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof body.detail === "string" ? body.detail : (body.detail ? JSON.stringify(body.detail) : r.statusText));
+  return body;
+}
+function stopPolling() { if (state.pollTimer) { clearTimeout(state.pollTimer); state.pollTimer = null; } }
+
+// ---------- navigation ----------
+async function loadDisciplines() {
+  state.disciplines = (await api("/api/disciplines")).results;
+  $("discList").innerHTML = state.disciplines.map(d =>
+    `<button class="navitem ${state.view === "disc" && state.disc?.id === d.id ? "active" : ""}" data-id="${d.id}">${esc(d.title)}</button>`).join("")
+    || `<div class="meta" style="padding:4px 10px">None yet.</div>`;
+  $("discList").querySelectorAll("button").forEach(b => b.onclick = () => showDiscipline(+b.dataset.id));
+  $("poolNav").classList.toggle("active", state.view === "pool");
+  $("setNav").classList.toggle("active", state.view === "settings");
+}
+async function loadPool() { state.pool = (await api("/api/pool")).results; $("poolNav").textContent = `Researcher pool (${state.pool.length})`; }
+
+// ---------- discipline form ----------
+function showDisciplineForm(d) {
+  stopPolling(); state.view = "form"; loadDisciplines();
+  $("main").innerHTML = `
+    <section>
+      <h2>${d ? "Edit discipline" : "New discipline"}</h2>
+      <p class="meta">Describe the discipline the way a committee would: scope, core topics, methods. The text is broken into weighted subareas that every researcher is scored against.</p>
+      <label class="meta">Title</label>
+      <input type="text" id="fTitle" value="${esc(d?.title)}" placeholder="e.g. Computational Neuroscience">
+      <label class="meta" style="display:block; margin-top:10px">Description</label>
+      <textarea id="fDesc" placeholder="Paste or write the discipline description">${esc(d?.description)}</textarea>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="fSave">Save</button>
+        <button class="btn sec" id="fCancel">Cancel</button>
+        ${d ? `<span class="meta">Editing the text re-generates the subareas; earlier rankings stay in the history.</span>` : ""}
+      </div>
+      <div class="err" id="fErr"></div>
+    </section>`;
+  $("fCancel").onclick = () => d ? showDiscipline(d.id) : (state.disciplines[0] ? showDiscipline(state.disciplines[0].id) : showPool());
+  $("fSave").onclick = async () => {
+    try {
+      const json = { title: $("fTitle").value.trim(), description: $("fDesc").value.trim() };
+      const saved = await api(d ? `/api/disciplines/${d.id}` : "/api/disciplines", { method: d ? "PUT" : "POST", json });
+      showDiscipline(saved.id);
+    } catch (e) { $("fErr").textContent = e.message; }
+  };
+}
+
+// ---------- discipline view ----------
+async function showDiscipline(id, runId) {
+  stopPolling(); state.view = "disc"; state.open = new Set();
+  const [d, scr] = await Promise.all([api(`/api/disciplines/${id}`), api(`/api/disciplines/${id}/screen`), loadPool()]);
+  state.disc = d; state.screen = scr; loadDisciplines();
+  const sl = scr.shortlist ? scr.shortlist.author_ids.filter(a => state.pool.some(p => p.id === a)) : null;
+  const poolTooBig = !sl && state.pool.length > scr.required_above;
+  state.weights = { ...d.weights_effective }; state.weightsDefault = d.weights_default;
+  state.subagg = { ...d.subagg_effective }; state.subaggDefault = d.subagg_default;
+  const subareas = d.subareas_manual ? d.subareas_manual.subareas : d.decomposition_current && d.decomposition ? d.decomposition.subareas : null;
+  $("main").innerHTML = `
+    <section>
+      <div class="spread">
+        <div><h2>${esc(d.title)}</h2><div class="meta">Last edited ${fmtDate(d.updated_at)}</div></div>
+        <div class="row ed"><button class="btn sec small" id="editBtn">Edit</button><button class="btn danger small" id="delBtn">Delete</button></div>
+      </div>
+      <p class="desc">${esc(d.description)}</p>
+      <div style="margin-top:12px">
+        <div class="meta">Subareas used for scoring ${d.subareas_manual ? "<b>(set by hand)</b>" : "(generated by Claude from the description)"} <button class="btn sec small ed" id="subEditBtn" style="margin-left:6px">Edit subareas</button></div>
+        <div class="chips" id="chips">${subareas ? subareas.map(s => `<span class="chip" title="${esc(s.description)}">${esc(s.name)} · ${Math.round(s.weight * 100)}%</span>`).join("")
+          : `<span class="meta">Not generated yet: they are created by Claude on the first ranking, or now:</span> <button class="btn sec small ed" id="analyzeBtn">Generate subareas</button>`}</div>
+        <div id="subEdit" hidden></div>
+        <div class="row meta" style="margin-top:8px" title="When does a researcher's APELLA subject count as identical to this discipline's title (the first legal path)?">Same subject when the APELLA subject is
+          <select id="idMode" class="ro">
+            <option value="literal">the title, word for word</option>
+            <option value="translation">the title, word for word or translated (e.g. Greek ↔ English)</option>
+            <option value="near">the title or near-identical wording (one qualifier more or less)</option>
+          </select><span id="idMsg"></span></div>
+        <div class="row meta" style="margin-top:4px" title="Papers counted for the legal 50% test (internal electors) and the extensive record (external electors). For a discipline defined by its method (e.g. experimental), count core papers only.">Papers counted as work in the subject (legal tests):
+          <select id="lbMode" class="ro"><option value="core">core papers only</option><option value="broad">core + adjacent papers</option></select><span id="lbMsg"></span></div>
+        <details id="subjDet" style="margin-top:6px"><summary class="meta" style="cursor:pointer">Grey-zone APELLA subjects: broader subjects that may contain this discipline (for external electors) <span id="subjCount"></span></summary>
+          <div class="meta" style="margin:4px 0">Subjects of the pool in the same branch but not the same field (formal score 30–59). During ranking the AI is asked once whether each contains this discipline; if it does, external electors with it count as the same scientific field. Confirm or reject the answer here: it applies to everyone with that subject, now and in later rankings.</div>
+          <div id="subjBody"><span class="meta">Loading…</span></div></details>
+        <div class="err" id="anErr"></div>
+      </div>
+    </section>
+
+    <section class="ed">
+      <div class="spread">
+        <div><h4>Import researchers from Excel</h4><div class="meta">Upload a register (same format as in the pool page). Researchers already in the pool are matched to their record without a new search; the others are matched in OpenAlex for you to confirm. Everyone you add joins this discipline's shortlist, ready to rank.</div></div>
+      </div>
+      <div class="row"><input type="file" id="dXlsx" accept=".xlsx"><select id="dKind"><option value="">Internal / External: leave unset</option><option value="external">Mark them External here</option><option value="internal">Mark them Internal here</option></select><button class="btn sec" id="dUp">Upload and match</button></div>
+      <div class="err" id="dUpErr"></div>
+    </section>
+
+    <section class="ed" id="scrSec">
+      <div class="spread">
+        <div><h4>Screen the pool</h4><div class="meta">Before a ranking, narrow a large pool to a shortlist. Step 1 is free: each researcher's stored papers are compared with the subareas, and the APELLA subject with the discipline's title. Step 2 sends only the researchers who pass to the cheapest model, as short profiles (topics, keywords, most cited titles; no abstracts). You then confirm the shortlist, and rankings and re-scoring cover only it.</div></div>
+        <div class="row"><button class="btn sec" id="scrBtn" style="white-space:nowrap">Screen pool</button></div>
+      </div>
+      <div class="meta" id="scrEst"></div>
+      <div class="err" id="scrErr"></div>
+      <div id="scrBody"></div>
+    </section>
+
+    <section class="ed" id="rankSec">
+      <details id="rankDet" ${state.rankOpen || (sl && sl.length && !d.runs.length) ? "open" : ""}>
+      <summary style="cursor:pointer"><h4 style="display:inline">Rank researchers against this discipline</h4> <span class="meta">${d.runs.length ? "— to score researchers again or add some to a ranking" : sl && sl.length ? "— the shortlist is ready to rank" : "— when the researchers of this discipline are chosen"}</span></summary>
+      <div class="choice">
+        ${sl ? `<label><input type="radio" name="scope" value="all" checked> The confirmed shortlist (${sl.length} of ${state.pool.length})</label>`
+          : `<label><input type="radio" name="scope" value="all" ${poolTooBig ? "disabled" : "checked"}> All researchers in the pool (${state.pool.length})${poolTooBig ? ` <span class="meta">— screen the pool first (more than ${scr.required_above})</span>` : ""}</label>`}
+        ${d.runs.length ? `<label><input type="radio" name="scope" value="last"> The researchers of the latest ranking (${d.runs[0].total})</label>` : ""}
+        <label><input type="radio" name="scope" value="some" ${poolTooBig ? "checked" : ""}> Only selected researchers</label>
+        <div id="pickWrap" ${poolTooBig ? "" : "hidden"}>${d.runs.length ? `<label class="meta" style="margin-left:24px" title="The researchers ticked are scored into the ranking selected under Researchers (their earlier rows there are replaced), so the ranking stays one list."><input type="checkbox" id="intoRun"> Add them to the ranking shown below instead of starting a new one</label>` : ""}${listControls("pick", "In the order added")}
+        <div class="row" style="margin:4px 0 0 24px"><button class="btn sec small" id="pickAll">Tick all shown</button><button class="btn sec small" id="pickNone">Untick all</button>${sl ? `<button class="btn sec small" id="pickSl">Tick the shortlist</button>` : ""}<button class="btn sec small" id="pickToSl">Add ticked to the shortlist</button><span class="meta" id="pickMsg"></span></div>
+        <div class="picklist" id="pick">${state.pool.map((a, i) => `<label ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.apella_field], i)}><input type="checkbox" value="${esc(a.id)}"> ${esc(a.name)} <span class="meta">${esc(a.institutions[0] || "")}</span></label>`).join("") || `<div class="meta">The pool is empty.</div>`}</div></div>
+      </div>
+      <div class="row">
+        <button class="btn" id="runBtn" ${state.pool.length ? "" : "disabled"}>Rank</button>
+        <label class="meta" style="display:flex; gap:6px; align-items:center" title="Get the papers from OpenAlex again (costs OpenAlex credit). Papers older than the cache limit are refreshed anyway."><input type="checkbox" id="refetch"> Re-fetch papers</label>
+        <label class="meta" style="display:flex; gap:6px; align-items:center" title="Run Claude again even when a stored result is still valid (only for the researchers this ranking covers)"><input type="checkbox" id="rescore"> Re-score all</label>
+        <label class="meta" style="display:flex; gap:6px; align-items:center" title="Send all requests as one batch: half the price, results usually within an hour and at most 24 hours. You can close the page; the ranking finishes on its own."><input type="checkbox" id="batch"> Overnight (half price)</label>
+      </div>
+      <div class="meta" id="estimate" style="margin-top:6px"></div>
+      <div class="meta">By default only researchers who are new, whose papers changed or whose discipline text changed are scored; the rest reuse their stored result.</div>
+      ${state.pool.length ? "" : `<p class="meta">The pool is empty. Add researchers in <a href="#" id="toPool">Researcher pool</a> or with <b>Find researchers</b> below.</p>`}
+      <div class="err" id="runErr"></div>
+      </details>
+    </section>
+
+    <section id="runSec" hidden>
+      <div class="spread">
+        <div><h4 id="runTitle">Ranking</h4><div class="meta ed">Tick <b>Expert</b> to mark a subject matter expert of this discipline, and set Internal / External. <b>Generate texts</b> then writes the Greek justifications (committee template) for all new or changed experts in one go; open a researcher to read and edit it.</div></div>
+        <div class="row"><button class="btn small ed" id="genBtn" hidden></button><button class="btn sec small" id="xlsxBtn" style="white-space:nowrap" hidden>Download ranking (Excel)</button><button class="btn sec small" id="docReviewBtn" style="white-space:nowrap" hidden title="Read the whole justification document here, correct the texts, then download or print it">Review Experts' Justification</button><button class="btn sec small" id="docxBtn" style="white-space:nowrap" hidden title="Word file (.docx): opens in Word, LibreOffice or Google Docs and stays editable">Download Experts' Justification</button>
+        <select id="runPick" ${d.runs.length ? "" : "hidden"}>${d.runs.map(r => `<option value="${r.id}">${fmtDate(r.created_at)} · ${r.total} researchers · ${esc(r.status)}${r.discipline_key && r.discipline_key !== d.key ? " · older text" : ""}</option>`).join("")}</select></div>
+      </div>
+      <div class="balance">
+        <svg id="tri" viewBox="0 0 200 180" width="200" height="180" aria-label="Balance of the combined score"></svg>
+        <div><b>Combined score balance</b>
+          <div class="meta">Drag the point toward a corner to give that criterion more weight; the three weights always add up to 100%. The formal title (APELLA subject) is the primary legal criterion.</div>
+          <div id="wNums" style="margin:6px 0"></div>
+          <div class="row wtyped">${["formal", "subareas", "articles"].map(k => `<label class="meta">${TRI_LABEL[k]} <input type="number" min="0" max="100" step="1" data-w="${k}" style="width:58px"> %</label>`).join("")}</div>
+          <div class="row"><button class="btn sec small" id="wReset">Reset to default</button><span class="meta" id="wSaved"></span></div>
+          <div style="margin-top:10px"><b>Subarea analysis</b> <span class="meta">— so that a few very strong subareas count more than a plain average:</span>
+            <div class="row wtyped"><label class="meta"><input type="number" min="0" max="100" step="5" id="aggShare" style="width:58px"> % from the mean of the best</label>
+              <label class="meta"><input type="number" min="1" max="10" step="1" id="aggK" style="width:48px"> subareas,</label><span class="meta" id="aggRest"></span>
+              </div></div>
+          <div style="margin-top:8px"><b>Article share</b> <span class="meta">— core papers count fully; adjacent papers (related topics, shared methods, same branch) count with this weight:</span>
+            <div class="row wtyped"><label class="meta">adjacent ×<input type="number" min="0" max="1" step="0.1" id="aggAdj" style="width:58px"></label><span class="meta">(0 = core only, 1 = core + adjacent; the legal 50% test is not affected)</span>
+              <button class="btn sec small" id="aggReset">Default</button><span class="meta" id="aggSaved"></span></div></div></div>
+      </div>
+      ${listControls("rank", "By score", true, true, true)}
+      <div id="runBody"></div>
+    </section>
+
+
+    <section class="ed">
+      <div class="spread">
+        <div><h4>Find researchers</h4><div class="meta">Suggests OpenAlex authors with the most papers matching this discipline's subareas in recent years. Add the ones you want to the pool.</div></div>
+        <div class="row"><select id="since"><option value="5">last 5 years</option><option value="10" selected>last 10 years</option><option value="20">last 20 years</option></select><button class="btn sec" id="discBtn">Find</button></div>
+      </div>
+      <div class="err" id="discErr"></div>
+      <div id="discRes"></div>
+    </section>`;
+
+  $("editBtn").onclick = () => showDisciplineForm(d);
+  $("delBtn").onclick = async () => { if (!window.confirm(`Delete "${d.title}" and its rankings?`)) return; await api(`/api/disciplines/${d.id}`, { method: "DELETE" }); state.disc = null; await loadDisciplines(); state.disciplines[0] ? showDiscipline(state.disciplines[0].id) : showPool(); };
+  if ($("analyzeBtn")) $("analyzeBtn").onclick = async (ev) => {
+    ev.target.disabled = true; ev.target.textContent = "Generating…";
+    try { await api(`/api/disciplines/${d.id}/analyze`, { method: "POST" }); showDiscipline(d.id); }
+    catch (e) { $("anErr").textContent = e.message; ev.target.disabled = false; ev.target.textContent = "Generate subareas"; }
+  };
+  $("subEditBtn").onclick = () => editSubareas(d, subareas);
+  $("rankDet").ontoggle = () => { state.rankOpen = $("rankDet").open; };
+  loadSubjects(d.id);
+  $("lbMode").value = d.legal_basis_effective;
+  $("lbMode").onchange = async () => {
+    try { await api(`/api/disciplines/${d.id}/legal_basis`, { method: "PUT", json: { basis: $("lbMode").value } }); $("lbMsg").textContent = " Saved."; if (state.run) loadRun(state.run.id); }
+    catch (e) { $("lbMsg").textContent = " " + e.message; }
+  };
+  $("idMode").value = d.identity_mode_effective;
+  $("idMode").onchange = async () => {
+    try { await api(`/api/disciplines/${d.id}/identity_mode`, { method: "PUT", json: { mode: $("idMode").value } });
+      $("idMsg").textContent = $("idMode").value === "literal" ? " Saved." : " Saved. Near-identical subjects are being checked; reload in a minute.";
+      if (state.run) loadRun(state.run.id); }
+    catch (e) { $("idMsg").textContent = " " + e.message; }
+  };
+  if ($("toPool")) $("toPool").onclick = (e) => { e.preventDefault(); showPool(); };
+  document.querySelectorAll("input[name=scope]").forEach(r => r.onchange = () => $("pickWrap").hidden = !document.querySelector("input[name=scope][value=some]").checked);
+  bindListControls("pick", () => $("pick"));
+  $("runBtn").onclick = startRun;
+  ["refetch", "rescore", "batch"].forEach(id => $(id).onchange = updateEstimate);
+  const pickBoxes = () => [...$("pick").querySelectorAll("label")].filter(l => l.style.display !== "none").map(l => l.querySelector("input"));
+  $("pickAll").onclick = () => { pickBoxes().forEach(i => i.checked = true); updateEstimate(); };
+  $("pickNone").onclick = () => { $("pick").querySelectorAll("input").forEach(i => i.checked = false); updateEstimate(); };
+  if ($("pickSl")) $("pickSl").onclick = () => { const set = new Set(sl); $("pick").querySelectorAll("input").forEach(i => i.checked = set.has(i.value)); updateEstimate(); };
+  $("pickToSl").onclick = async () => {
+    const add = [...$("pick").querySelectorAll("input:checked")].map(i => i.value);
+    if (!add.length) { $("pickMsg").textContent = "Tick researchers first."; return; }
+    await api(`/api/disciplines/${id}/shortlist/change`, { method: "POST", json: { add } });
+    showDiscipline(id, state.run?.id);
+  };
+  $("dUp").onclick = async () => {
+    const f = $("dXlsx").files[0]; $("dUpErr").textContent = "";
+    if (!f) { $("dUpErr").textContent = "Choose an .xlsx file first."; return; }
+    $("dUp").disabled = true; $("dUp").textContent = "Uploading…";
+    try {
+      const r = await fetch(`/api/imports?filename=${encodeURIComponent(f.name)}&discipline_id=${id}&elector_type=${$("dKind").value}`, { method: "POST", body: f });
+      const body = await r.json(); if (!r.ok) throw new Error(body.detail || r.statusText);
+      showImport(body.import_id);
+    } catch (e) { $("dUpErr").textContent = e.message; $("dUp").disabled = false; $("dUp").textContent = "Upload and match"; }
+  };
+  $("scrBtn").onclick = async () => {
+    $("scrErr").textContent = "";
+    state.scrOpen = true;
+    try { state.screen = await api(`/api/disciplines/${id}/screen`, { method: "POST" }); renderScreen(); pollScreen(); }
+    catch (e) { $("scrErr").textContent = e.message; }
+  };
+  state.scrSel = null; state.scrOpen = false;
+  renderScreen();
+  if (state.screen.running) pollScreen();
+  document.querySelectorAll("input[name=scope]").forEach(r => r.addEventListener("change", updateEstimate));
+  $("pick").addEventListener("change", updateEstimate);
+  updateEstimate();
+  $("runPick").onchange = () => loadRun(+$("runPick").value);
+  $("discBtn").onclick = discover;
+  $("docxBtn").onclick = () => { window.location.href = `/api/disciplines/${d.id}/experts/export.docx`; };
+  $("docReviewBtn").onclick = () => openJustification(d.id);
+  state.run = null; state.experts = {};
+  drawTriangle(); drawSubagg();
+  const first = runId || d.runs[0]?.id;
+  if (first) await loadRun(first);
+  loadExperts();
+}
+
+// ---------- experts' justification: review online ----------
+// The same content as the Word file, laid out as a document. Signed-in users can correct each text in place;
+// the Word download and the page always show the saved texts.
+async function openJustification(did) {
+  let j;
+  try { j = await api(`/api/disciplines/${did}/experts/document`); } catch (e) { alertInline($("runSec"), e.message); return; }
+  closeJustification();
+  const v = document.createElement("div");
+  v.id = "docView";
+  v.innerHTML = `<div class="docbar noprint"><b>Experts' Justification</b><span class="meta">${state.canEdit ? "Click Edit under a researcher to correct the text; saved texts go into the download." : "Read only: sign in to correct the texts."}</span>
+      <span style="flex:1"></span><button class="btn sec small" id="docPrint" title="Print, or choose 'Save as PDF' in the print dialog">Print / PDF</button>
+      <button class="btn small" id="docDl">Download (Word)</button><button class="btn sec small" id="docClose">Close</button></div>
+    <article class="docpage">
+      <h1>${esc(j.title)}</h1>
+      <p><b>Γνωστικό αντικείμενο:</b> «${esc(j.discipline_title)}».</p>
+      <p><b>Συνοπτική περιγραφή του γνωστικού αντικειμένου:</b></p>
+      <ul>${j.summary_bullets.map(b => `<li>${esc(b)}</li>`).join("")}</ul>
+      <p>${esc(j.intro)}</p>
+      ${j.experts.length ? j.experts.map(e => `<section data-aid="${esc(e.author_id)}">
+        <h2>${esc(e.heading)}</h2>
+        <div data-show>${esc(e.justification).split(/\n+/).map(t => `<p>${t}</p>`).join("")}</div>
+        <div data-edit hidden><textarea>${esc(e.justification)}</textarea></div>
+        <div class="row noprint ed" style="margin:4px 0 8px">${e.edited ? `<span class="meta">Edited by hand</span>` : ""}<button class="btn sec small" data-docedit>Edit</button><button class="btn small" data-docsave hidden>Save</button><button class="btn sec small" data-doccancel hidden>Cancel</button><span class="err"></span></div>
+        <p><b>Ενδεικτικές δημοσιεύσεις:</b></p>
+        <ul>${e.indicative.map(r => `<li>${r.doi ? `<a href="${esc(r.doi)}" target="_blank" rel="noopener">${esc(r.reference)}</a>` : esc(r.reference)}</li>`).join("")}</ul>
+      </section>`).join("") : `<p class="meta">No expert has a finished text yet.</p>`}
+    </article>`;
+  document.body.appendChild(v);
+  document.body.classList.add("docopen");
+  $("docClose").onclick = closeJustification;
+  $("docDl").onclick = () => { window.location.href = `/api/disciplines/${did}/experts/export.docx`; };
+  $("docPrint").onclick = () => window.print();
+  v.querySelectorAll("section[data-aid]").forEach(sec => {
+    const show = sec.querySelector("[data-show]"), edit = sec.querySelector("[data-edit]"), ta = edit.querySelector("textarea");
+    const [bEdit, bSave, bCancel] = ["[data-docedit]", "[data-docsave]", "[data-doccancel]"].map(q => sec.querySelector(q));
+    const mode = on => { show.hidden = on; edit.hidden = !on; bEdit.hidden = on; bSave.hidden = bCancel.hidden = !on; if (on) { ta.style.height = Math.max(160, ta.scrollHeight + 8) + "px"; ta.focus(); } };
+    bEdit.onclick = () => mode(true);
+    bCancel.onclick = () => { ta.value = ta.defaultValue; mode(false); };
+    bSave.onclick = async () => {
+      bSave.disabled = true; sec.querySelector(".err").textContent = "";
+      try {
+        await api(`/api/disciplines/${did}/experts/${sec.dataset.aid}`, { method: "PUT", json: { justification: ta.value } });
+        ta.defaultValue = ta.value;
+        show.innerHTML = esc(ta.value).split(/\n+/).map(t => `<p>${t}</p>`).join("");
+        mode(false); loadExperts();
+      } catch (e) { sec.querySelector(".err").textContent = e.message; }
+      bSave.disabled = false;
+    };
+  });
+}
+function closeJustification() { $("docView")?.remove(); document.body.classList.remove("docopen"); }
+document.addEventListener("keydown", ev => { if (ev.key === "Escape" && $("docView") && !document.querySelector("#docView textarea:focus")) closeJustification(); });
+
+// ---------- subject matter experts ----------
+let expTimer = null;
+async function loadExperts() {
+  if (expTimer) { clearTimeout(expTimer); expTimer = null; }
+  if (state.view !== "disc" || !$("runBody")) return;
+  const did = state.disc.id;
+  let list;
+  try { list = (await api(`/api/disciplines/${did}/experts`)).results; } catch (e) { alertInline($("runSec"), e.message); return; }
+  if (state.view !== "disc" || state.disc.id !== did || !$("runBody")) return;
+  state.experts = Object.fromEntries(list.map((e, i) => [e.author_id, { ...e, order: i }]));
+  $("docxBtn").hidden = $("docReviewBtn").hidden = !list.some(e => e.status === "done");
+  updateGenerateButton(list);
+  renderListing();
+  if (list.some(e => e.status === "queued" || e.status === "running")) expTimer = setTimeout(loadExperts, 3000);
+}
+
+function expertPanel(e) {
+  if (!e) return "";
+  const a = e.author || {}, st = e.stats;
+  const busy = e.status === "queued" || e.status === "running";
+  const pctLine = st ? `<span class="${st.in_field_percent < 50 ? "warn" : ""}">${st.in_field_publications} of ${st.total_publications} papers in this discipline (${st.in_field_percent}%)${st.in_field_percent < 50 ? " · below 50%" : ""}</span>${st.incomplete ? ` <span class="warn">· only ${st.total_publications} of ${st.openalex_works_count} works fetched</span>` : ""}` : "";
+  return `<div class="expert" data-aid="${esc(e.author_id)}">
+    <div class="spread"><div><b>Subject matter expert</b> ${legalBadge(e.legal)}
+        <div class="meta">${e.heading_name ? esc(e.heading_name) + (e.heading_institution ? " (" + esc(e.heading_institution) + ")" : "") + " · " : ""}${pctLine}</div></div>
+      <div class="row"><button class="btn sec small ed" data-act="regen" ${busy ? "disabled" : ""}>Regenerate</button></div></div>
+    <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" class="ro" data-apella value="${esc(e.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small ed" data-act="apella">Save</button></div>
+    ${busy ? `<div class="meta">Counting papers in the discipline and writing the Greek justification…</div>` : ""}
+    ${e.status === "pending" ? `<div class="meta">The Greek text is not written yet: use <b>Generate texts</b> above (one run for all new experts).</div>` : ""}
+    ${e.outdated ? `<div class="meta warn">Written before the APELLA subject, type or discipline text changed${e.edited ? "; edited by hand, so Generate texts keeps it: use Regenerate to replace it" : ""}.</div>` : ""}
+    ${e.status === "error" ? `<div class="err">${esc(e.error)}</div>` : ""}
+    ${e.status === "done" ? `${legalDetail(e.legal, e.author_id)}
+      <textarea class="ro" data-text>${esc(e.justification)}</textarea>
+      <div class="row" style="margin-top:6px"><button class="btn small ed" data-act="save">Save text</button>${e.edited ? `<span class="meta">Edited by hand</span>` : ""}</div>
+      <div style="margin-top:8px"><b>Ενδεικτικές δημοσιεύσεις:</b><ul class="ev">${e.indicative.map(r => `<li>${r.doi ? `<a href="${esc(r.doi)}" target="_blank" rel="noopener">${esc(r.reference)}</a>` : esc(r.reference)}</li>`).join("")}</ul></div>` : ""}
+  </div>`;
+}
+
+function updateGenerateButton(list) {
+  const n = list.filter(e => e.needs_text).length, busy = list.some(e => e.status === "queued" || e.status === "running");
+  const b = $("genBtn"); if (!b) return;
+  b.hidden = !n && !busy;
+  b.disabled = busy || !n;
+  b.textContent = busy ? "Writing Greek texts…" : `Generate texts (${n} pending)`;
+  b.title = "Writes the Greek justification for experts that are new, failed, or whose APELLA subject, type or discipline text changed (texts edited by hand are kept)";
+  b.onclick = async () => {
+    b.disabled = true;
+    try { await api(`/api/disciplines/${state.disc.id}/experts/generate`, { method: "POST" }); loadExperts(); }
+    catch (e) { b.disabled = false; alertInline($("runSec"), e.message); }
+  };
+}
+
+function expertChip(e) {
+  if (!e) return "";
+  const st = e.status === "done" ? (e.outdated ? " · text outdated" : "") : e.status === "pending" ? " · text pending" : e.status === "error" ? " · error" : " · writing…";
+  return `<span class="badge above">Expert${st}</span>`;
+}
+
+function expertToggle(aid) {
+  return `<label class="xtoggle meta ro" onclick="event.stopPropagation()"><input type="checkbox" data-xtoggle="${esc(aid)}" ${state.experts[aid] ? "checked" : ""}> Expert</label>`;
+}
+
+// Marked experts that are not in the ranking shown (e.g. marked under another run).
+function expertOnlyRow(e, n) {
+  const a = e.author || {}, p = state.pool.find(q => q.id === e.author_id) || {};
+  return `<tbody ${itemAttrs(a.name || e.author_id, [e.heading_name, e.heading_institution, a.alternative_names || [], a.institutions || [], e.apella_field], 100000 + n, true, e.elector_type)}>
+    <tr class="click" data-id="${esc(e.author_id)}"><td>–</td>
+      <td><b>${esc(a.name || e.author_id)}</b>${expertChip(e)}${legalBadge(e.legal)}<div class="rowctl">${expertToggle(e.author_id)}${electorSelect(e.author_id, e.elector_type)}</div><div class="meta">${esc((a.institutions || [])[0] || "")} · not scored in this ranking</div></td><td></td><td></td></tr>
+    <tr class="detail" data-id="${esc(e.author_id)}" ${state.open.has(e.author_id) ? "" : "hidden"}><td></td><td colspan="3">${expertPanel(e)}</td></tr></tbody>`;
+}
+
+// A shortlist member with no score in the shown ranking (e.g. imported, not ranked yet).
+function memberRow(p, n) {
+  const kind = (state.disc?.elector_types || {})[p.id] || null;
+  return `<tbody ${itemAttrs(p.name, [p.alternative_names || [], p.institutions || [], p.past_institutions || [], p.apella_field], 200000 + n, false, kind)}>
+    <tr><td>–</td>
+      <td><b>${esc(p.name)}</b><div class="rowctl">${expertToggle(p.id)}${electorSelect(p.id, kind)}<button class="btn sec small ed" style="margin-left:6px" data-unlist="${esc(p.id)}" title="Take off this discipline's shortlist (stays in the pool)">Remove from list</button></div>
+        <div class="meta">${esc((p.institutions || [])[0] || "")}${p.apella_field ? " · ΑΠΕΛΛΑ: " + esc(p.apella_field) : ""} · ${p.cached_papers ?? "?"} papers · <i>not yet ranked</i></div></td><td></td><td></td></tr></tbody>`;
+}
+
+function bindExpertCards(did) {
+  $("runBody").querySelectorAll(".expert").forEach(card => {
+    const aid = card.dataset.aid;
+    card.querySelectorAll("button[data-act]").forEach(b => b.onclick = async () => {
+      const act = b.dataset.act; b.disabled = true;
+      try {
+        if (act === "regen") await api(`/api/disciplines/${did}/experts/${aid}/regenerate`, { method: "POST" });
+        if (act === "remove") await api(`/api/disciplines/${did}/experts/${aid}`, { method: "DELETE" });
+        if (act === "save") await api(`/api/disciplines/${did}/experts/${aid}`, { method: "PUT", json: { justification: card.querySelector("[data-text]").value } });
+        if (act === "apella") { await api(`/api/authors/${aid}/apella`, { method: "PUT", json: { apella_field: card.querySelector("[data-apella]").value } }); b.textContent = "Saved · regenerate to use it"; }
+      } catch (e) { alertInline(card, e.message); }
+      if (document.activeElement) document.activeElement.blur();
+      if (act !== "apella") loadExperts(); else { b.disabled = false; loadExperts(); }
+    });
+  });
+}
+
+let estTimer = null;
+function updateEstimate() {
+  clearTimeout(estTimer);
+  estTimer = setTimeout(async () => {
+    if (!state.canEdit || !$("estimate")) return;
+    const sc = document.querySelector("input[name=scope]:checked")?.value, some = sc === "some";
+    const ids = some ? [...document.querySelectorAll("#pick input:checked")].map(i => i.value) : null;
+    if (!sc || some && !ids.length) { $("estimate").textContent = ""; return; }
+    try {
+      const e = await api(`/api/disciplines/${state.disc.id}/runs/estimate`, { method: "POST", json: { author_ids: ids, into_run: some && $("intoRun")?.checked ? state.run?.id || null : null, scope: sc === "last" ? "last_run" : null, refetch_papers: $("refetch").checked, rescore: $("rescore").checked, batch: $("batch").checked } });
+      const money = v => v < 0.01 ? "under $0.01" : "about $" + v.toFixed(2);
+      $("estimate").innerHTML = `<b>Estimate:</b> ${e.to_score} of ${e.researchers} researchers scored${e.reviews ? `, about ${e.reviews} scorings checked again by the stronger model (top of the ranking and borderline cases)` : ""}: ${money(e.claude_usd)}${e.batch ? " at batch price" : ""}; ${e.reused} reused at no cost` +
+        (e.paper_fetches ? `; ${e.paper_fetches} paper fetches from OpenAlex (${e.openalex_requests} requests, ${money(e.openalex_usd)})` : "; no paper fetches") +
+        (e.decomposition_needed ? "; the discipline's subareas are generated first" : "") + `. <span title="${esc(e.note)}">Rough figure.</span>`;
+    } catch (err) { $("estimate").textContent = ""; }
+  }, 250);
+}
+
+// ---------- grey-zone APELLA subjects ----------
+async function loadSubjects(did) {
+  let r; try { r = await api(`/api/disciplines/${did}/subjects`); } catch (e) { if ($("subjBody")) $("subjBody").innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+  drawSubjects(did, r.subjects);
+}
+function drawSubjects(did, rows) {
+  if (!$("subjBody")) return;
+  const open = rows.filter(x => x.decision == null && x.ai_parent != null).length;
+  $("subjCount").textContent = rows.length ? `(${rows.length}${open ? `, ${open} to confirm` : ""})` : "(none yet)";
+  const yn = v => v == null ? "not asked yet" : v ? "contains it" : "does not contain it";
+  $("subjBody").innerHTML = rows.length ? `<table><thead><tr><th>APELLA subject</th><th>Formal</th><th>AI answer</th><th>Committee ruling</th></tr></thead>
+    ${rows.map(x => `<tr><td><b>${esc(x.subject)}</b><div class="meta">${x.researchers.map(esc).join(", ")}</div></td><td>${x.formal ?? "–"}</td>
+      <td>${yn(x.ai_parent)}${x.ai_reason ? `<div class="meta">${esc(x.ai_reason)}</div>` : ""}</td>
+      <td><select class="ro" data-subj="${esc(x.apella_norm)}"><option value="" ${x.decision == null ? "selected" : ""}>use the AI answer</option><option value="yes" ${x.decision === true ? "selected" : ""}>contains the discipline</option><option value="no" ${x.decision === false ? "selected" : ""}>does not contain it</option></select></td></tr>`).join("")}</table>`
+    : `<span class="meta">No grey-zone subjects yet: they appear as researchers are ranked.</span>`;
+  $("subjBody").querySelectorAll("[data-subj]").forEach(sel => sel.onchange = async () => {
+    try { const r = await api(`/api/disciplines/${did}/subjects`, { method: "PUT", json: { apella_norm: sel.dataset.subj, decision: sel.value === "" ? null : sel.value === "yes" } });
+      drawSubjects(did, r.subjects); if (state.run) loadRun(state.run.id); }
+    catch (e) { alertErr(e); }
+  });
+}
+function alertErr(e) { if ($("subjCount")) $("subjCount").textContent = " " + e.message; }
+
+// ---------- subareas entered by hand ----------
+function editSubareas(d, current) {
+  let rows = (current || []).map(s => ({ name: s.name, description: s.description, weight: Math.round(s.weight * 1000) / 10, keywords: (s.keywords || []).join(", ") }));
+  if (!rows.length) rows = [{ name: "", description: "", weight: 0, keywords: "" }];
+  let check = null;
+  const box = $("subEdit"); box.hidden = false;
+  const sum = () => Math.round(10 * rows.reduce((t, r) => t + (+r.weight || 0), 0)) / 10;
+  const payload = () => rows.filter(r => r.name.trim()).map(r => ({ ...r, weight: +r.weight || 0 }));
+  const sumText = () => { const t = sum(); return t === 0 ? "Sum: 0% (all equal)" : `Sum: ${t}%${Math.abs(t - 100) > 0.05 ? " — saved as shares of the sum; press Rebalance to show them out of 100%" : ""}`; };
+  const draw = () => {
+    box.innerHTML = `<div class="banner">
+      <div class="meta" style="margin-bottom:6px">Name each subarea and describe what belongs to it (the description and keywords are what papers are compared with). Type a name, or part of a description, and press <b>Suggest</b>: a cheap model proposes the description and keywords (well under a cent), which you can edit. <b>Importance</b> is a percentage; leave all at 0 for equal weights. Saving changes what every researcher is scored on, so the next ranking scores them again (see the cost estimate before you rank).</div>
+      <table><thead><tr><th>Name</th><th>Description</th><th>Keywords (comma separated)</th><th title="Share of the subarea score; 0 everywhere = equal">Importance %</th><th></th></tr></thead>
+      ${rows.map((r, i) => `<tr><td><input data-f="name" data-i="${i}" value="${esc(r.name)}" style="width:100%"></td>
+        <td><textarea data-f="description" data-i="${i}" rows="2" style="width:100%">${esc(r.description)}</textarea></td>
+        <td><input data-f="keywords" data-i="${i}" value="${esc(r.keywords)}" style="width:100%"></td>
+        <td><input data-f="weight" data-i="${i}" type="number" min="0" step="1" value="${r.weight}" style="width:70px"></td>
+        <td style="white-space:nowrap"><button class="btn sec small" data-sug="${i}" title="Let a cheap model propose the description and keywords">Suggest</button> <button class="btn sec small" data-del="${i}" title="Remove">✕</button></td></tr>`).join("")}
+      <tr><td colspan="3" class="meta" style="text-align:right" id="subSum">${sumText()}</td><td colspan="2"><button class="btn sec small" id="subBal">Rebalance to 100%</button></td></tr></table>
+      <div class="row" style="margin-top:6px"><button class="btn sec small" id="subAdd">Add subarea</button><button class="btn sec small" id="subCheck" title="A cheap model looks for overlapping subareas and for topics of the description that no subarea covers">Check overlaps and coverage</button><button class="btn small" id="subSave">Save subareas</button><button class="btn sec small" id="subCancel">Cancel</button>${d.subareas_manual ? `<button class="btn sec small" id="subAi">Go back to Claude's subareas</button>` : ""}<span class="err" id="subErr"></span></div>
+      ${check ? `<div style="margin-top:8px"><b>Check:</b> ${esc(check.note || "")}
+        ${check.overlaps.length ? `<div class="warn">Overlaps:</div><ul>${check.overlaps.map(o => `<li><b>${esc(o.first)}</b> ↔ <b>${esc(o.second)}</b>: ${esc(o.reason)}</li>`).join("")}</ul>` : `<div class="meta">No overlaps found.</div>`}
+        ${check.missing.length ? `<div class="warn">Not covered by any subarea:</div><ul>${check.missing.map(m => `<li><b>${esc(m.topic)}</b>: ${esc(m.reason)} <button class="btn sec small" data-addmiss="${esc(m.topic)}">Add as subarea</button></li>`).join("")}</ul>` : `<div class="meta">The description looks fully covered.</div>`}</div>` : ""}</div>`;
+    box.querySelectorAll("[data-f]").forEach(el => el.oninput = () => { rows[+el.dataset.i][el.dataset.f] = el.dataset.f === "weight" ? +el.value : el.value; if (el.dataset.f === "weight") $("subSum").textContent = sumText(); });
+    box.querySelectorAll("[data-del]").forEach(b => b.onclick = () => { rows.splice(+b.dataset.del, 1); draw(); });
+    box.querySelectorAll("[data-sug]").forEach(b => b.onclick = async () => {
+      const r = rows[+b.dataset.sug]; b.disabled = true; b.textContent = "…"; $("subErr").textContent = "";
+      try {
+        const s = await api(`/api/disciplines/${d.id}/subareas/suggest`, { method: "POST", json: { name: r.name, description: r.description, keywords: r.keywords, others: rows.map(x => x.name).filter(Boolean) } });
+        Object.assign(r, { name: s.name, description: s.description, keywords: s.keywords.join(", ") }); draw();
+      } catch (e) { $("subErr").textContent = e.message; b.disabled = false; b.textContent = "Suggest"; }
+    });
+    box.querySelectorAll("[data-addmiss]").forEach(b => b.onclick = () => { rows.push({ name: b.dataset.addmiss, description: "", weight: 0, keywords: "" }); draw(); });
+    $("subBal").onclick = () => {
+      const t = sum();
+      if (t === 0) rows.forEach(r => r.weight = Math.round(1000 / rows.length) / 10);
+      else rows.forEach(r => r.weight = Math.round(1000 * (+r.weight || 0) / t) / 10);
+      draw();
+    };
+    $("subAdd").onclick = () => { rows.push({ name: "", description: "", weight: 0, keywords: "" }); draw(); };
+    $("subCheck").onclick = async (ev) => {
+      ev.target.disabled = true; ev.target.textContent = "Checking…"; $("subErr").textContent = "";
+      try { check = await api(`/api/disciplines/${d.id}/subareas/check`, { method: "POST", json: { subareas: payload() } }); draw(); }
+      catch (e) { $("subErr").textContent = e.message; ev.target.disabled = false; ev.target.textContent = "Check overlaps and coverage"; }
+    };
+    $("subCancel").onclick = () => { box.hidden = true; box.innerHTML = ""; };
+    $("subSave").onclick = async () => {
+      try { await api(`/api/disciplines/${d.id}/subareas`, { method: "PUT", json: { subareas: payload() } }); showDiscipline(d.id); }
+      catch (e) { $("subErr").textContent = e.message; }
+    };
+    if ($("subAi")) $("subAi").onclick = async () => {
+      if (!window.confirm("Use the subareas Claude generates from the description again? Researchers are scored again on the next ranking.")) return;
+      try { await api(`/api/disciplines/${d.id}/subareas`, { method: "PUT", json: { subareas: null } }); showDiscipline(d.id); }
+      catch (e) { $("subErr").textContent = e.message; }
+    };
+  };
+  draw();
+}
+
+// ---------- screening ----------
+function renderScreen() {
+  const sc = state.screen; if (!sc || !$("scrBody")) return;
+  const e = sc.estimate, money = v => v < 0.01 ? "under $0.01" : "about $" + v.toFixed(2);
+  $("scrEst").innerHTML = sc.running ? "<i>Screening…</i>" : `Pool: ${sc.pool} researchers${sc.rows ? `, ${sc.not_screened} not screened yet` : ""}. ${e.profiles_for_ai || e.formal_matches_needed ? `A screening costs at most ${money(e.claude_usd)} (up to ${e.profiles_for_ai} profiles to rate${e.formal_matches_needed ? `, ${e.formal_matches_needed} APELLA subjects to match` : ""}).` : "Screening again costs nothing: all ratings are reused."} Ratings from earlier screenings of this discipline text are reused.`;
+  $("scrBtn").disabled = !!sc.running;
+  $("scrErr").textContent = sc.error || "";
+  if (!sc.rows) { $("scrBody").innerHTML = ""; return; }
+  if (sc.shortlist && !state.scrOpen) {
+    const n = sc.shortlist.author_ids.length;
+    $("scrBody").innerHTML = `<div class="banner ok"><b>Shortlist confirmed: ${n} researchers, ready to rank.</b>
+      <div class="meta">Confirmed ${fmtDate(sc.shortlist.confirmed_at)}. Screened ${fmtDate(sc.screened_at)}: pool ${sc.counts.pool}, suggested ${sc.counts.suggested}.${sc.current ? "" : ` <span class="err">The discipline text changed since this screening: screen again.</span>`}${sc.not_screened ? ` ${sc.not_screened} researchers in the pool were added after this screening.` : ""}</div>
+      <div class="row" style="margin-top:6px"><button class="btn small" id="slRank">Rank now</button><button class="btn sec small" id="slEdit">Show screening table and edit the shortlist</button></div></div>`;
+    $("slEdit").onclick = () => { state.scrOpen = true; renderScreen(); };
+    $("slRank").onclick = () => { const r = document.querySelector('input[name="scope"][value="all"]'); if (r && !r.disabled) { r.checked = true; r.dispatchEvent(new Event("change", { bubbles: true })); } state.rankOpen = true; $("rankDet").open = true; $("rankSec").scrollIntoView({ behavior: "smooth" }); };
+    return;
+  }
+  const sel = state.scrSel || (state.scrSel = new Set(sc.shortlist ? sc.shortlist.author_ids : sc.rows.filter(r => r.suggested).map(r => r.author_id)));
+  const c = sc.counts, v = n => n == null ? "–" : Math.round(n);
+  $("scrBody").innerHTML = `
+    <div class="banner"><b>Funnel:</b> pool ${c.pool} → passed the free step ${c.stage0} → rated ${c.ai_rated} → suggested ${c.suggested} → <b>your selection ${sel.size}</b>.
+      ${sc.current ? "" : ` <span class="err">The discipline text changed since this screening: screen again.</span>`}
+      <div class="meta">Screened ${fmtDate(sc.screened_at)}. ${sc.shortlist ? `Shortlist confirmed ${fmtDate(sc.shortlist.confirmed_at)} (${sc.shortlist.author_ids.length}).` : "No shortlist confirmed yet."}</div></div>
+    ${sc.not_screened ? `<div class="meta warn">${sc.not_screened} researchers in the pool were added after this screening: press <b>Screen pool</b> again to include them. Those already on the shortlist stay on it when you confirm here.</div>` : ""}
+    <div class="row" style="margin:6px 0"><button class="btn small" id="slSave">Confirm shortlist (${new Set([...sel, ...((sc.shortlist ? sc.shortlist.author_ids : []).filter(a => !sc.rows.some(r => r.author_id === a)))]).size})</button><button class="btn sec small" id="slSug">Add suggested</button><button class="btn sec small" id="slNone">Untick all screened</button>${sc.shortlist ? `<button class="btn sec small" id="slClear">Drop the shortlist</button><button class="btn sec small" id="slHide">Close without changes</button>` : ""}<span class="meta" id="slMsg"></span></div>
+    ${listControls("scr", "By screening")}
+    <div style="max-height:420px; overflow:auto"><table id="scrTable"><thead><tr><th></th><th>Researcher</th><th title="Similarity of the papers to the subareas (free)">Papers</th><th title="Formal title (APELLA) match">Title</th><th title="Rating of the profile by the cheapest model">Rating</th></tr></thead>
+    ${sc.rows.map((r, i) => `<tbody ${itemAttrs(r.name, [r.institution, r.apella_field], i)}><tr>
+      <td><input type="checkbox" data-sl="${esc(r.author_id)}" ${sel.has(r.author_id) ? "checked" : ""}></td>
+      <td><b>${esc(r.name)}</b>${r.suggested ? `<span class="badge above">suggested</span>` : ""}${r.expert ? `<span class="badge base">expert</span>` : ""}${r.scored ? `<span class="badge unk" title="A valid scoring exists: ranking it costs nothing">scored</span>` : ""}<div class="meta">${esc(r.institution || "")} · ${r.papers} papers${r.apella_field ? " · " + esc(r.apella_field) : ""}</div></td>
+      <td>${v(r.similarity)}</td><td>${v(r.formal)}</td>
+      <td>${r.ai == null ? `<span class="meta">${r.stage0 ? "–" : "not sent"}</span>` : `${r.ai}<div class="meta">${esc(r.ai_reason || "")}</div>`}</td></tr></tbody>`).join("")}</table></div>`;
+  bindListControls("scr", () => $("scrTable"));
+  $("scrBody").querySelectorAll("[data-sl]").forEach(cb => cb.onchange = () => { cb.checked ? sel.add(cb.dataset.sl) : sel.delete(cb.dataset.sl); $("slSave").textContent = `Confirm shortlist (${new Set([...sel, ...keep]).size})`; });
+  // The table covers only the researchers screened; shortlist members added later (by import or by hand)
+  // are kept when the shortlist is confirmed here.
+  const screened = new Set(sc.rows.map(r => r.author_id));
+  const keep = (sc.shortlist ? sc.shortlist.author_ids : []).filter(a => !screened.has(a));
+  $("slSug").onclick = () => { sc.rows.filter(r => r.suggested).forEach(r => sel.add(r.author_id)); renderScreen(); };
+  $("slNone").onclick = () => { sc.rows.forEach(r => sel.delete(r.author_id)); renderScreen(); };
+  $("slSave").onclick = async () => { await api(`/api/disciplines/${state.disc.id}/shortlist`, { method: "PUT", json: { author_ids: [...new Set([...sel, ...keep])] } }); state.scrSel = null; state.scrOpen = false; showDiscipline(state.disc.id, state.run?.id); };
+  if ($("slHide")) $("slHide").onclick = () => { state.scrOpen = false; state.scrSel = null; renderScreen(); };
+  if ($("slClear")) $("slClear").onclick = async () => { await api(`/api/disciplines/${state.disc.id}/shortlist`, { method: "PUT", json: { author_ids: null } }); state.scrSel = null; showDiscipline(state.disc.id, state.run?.id); };
+}
+let scrTimer = null;
+function pollScreen() {
+  clearTimeout(scrTimer);
+  scrTimer = setTimeout(async () => {
+    if (state.view !== "disc" || !$("scrBody")) return;
+    state.screen = await api(`/api/disciplines/${state.disc.id}/screen`);
+    if (state.screen.running) pollScreen(); else { state.scrSel = null; renderScreen(); }
+  }, 1500);
+}
+
+async function startRun() {
+  $("runErr").textContent = "";
+  const sc = document.querySelector("input[name=scope]:checked")?.value, some = sc === "some";
+  const ids = some ? [...document.querySelectorAll("#pick input:checked")].map(i => i.value) : null;
+  if (!sc) { $("runErr").textContent = "Choose who to rank."; return; }
+  if (some && !ids.length) { $("runErr").textContent = "Select at least one researcher."; return; }
+  try {
+    $("runBtn").disabled = true;
+    const { run_id } = await api(`/api/disciplines/${state.disc.id}/runs`, { method: "POST", json: { author_ids: ids, scope: sc === "last" ? "last_run" : null, refetch_papers: $("refetch").checked, rescore: $("rescore").checked, batch: $("batch").checked } });
+    showDiscipline(state.disc.id, run_id);
+  } catch (e) { $("runErr").textContent = e.message; $("runBtn").disabled = false; }
+}
+
+async function loadRun(runId, wasRunning = false) {
+  stopPolling();
+  let r;
+  try { r = await api(`/api/runs/${runId}`); } catch (e) { $("runBody").innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  if (state.view !== "disc" || !$("runBody")) return;
+  $("runPick").value = String(runId);
+  const running = !["done", "failed", "interrupted"].includes(r.status) || r.baseline?.status === "running";
+  // When a run finishes, redraw the page so the subareas and run list are current.
+  if (wasRunning && !running) { showDiscipline(state.disc.id, runId); return; }
+  const opt = $("runPick").selectedOptions[0];
+  if (opt) opt.textContent = opt.textContent.replace(/· (queued|running|analyzing discipline)/, "· " + r.status);
+  state.run = r; state.running = running;
+  if (state.weights) rescoreAll();
+  renderListing();
+  if (running) state.pollTimer = setTimeout(() => loadRun(runId, r.status !== "done"), 2500);
+}
+
+// The researchers listing of a discipline: the selected ranking, plus experts not in it.
+function renderListing() {
+  if (state.view !== "disc" || !$("runBody")) return;
+  // Keep what the user is typing in an expert's text.
+  const ae = document.activeElement;
+  if (ae && $("runBody").contains(ae) && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT" && ae.type === "text")) return;
+  const r = state.run, running = !!state.running, experts = state.experts || {};
+  const runId = r?.id;
+  const sl = state.screen?.shortlist ? state.screen.shortlist.author_ids : [];
+  $("xlsxBtn").hidden = !r || !r.ranking.some(x => x.status === "done");
+  $("xlsxBtn").onclick = () => { window.location.href = `/api/runs/${runId}/export.xlsx`; };
+  const b = r?.baseline;
+  const pct = r?.total ? Math.round(100 * r.done / r.total) : 0;
+  const ok = r ? r.ranking.filter(x => x.status === "done") : [];
+  const errs = r ? r.ranking.filter(x => x.status !== "done") : [];
+  const inRun = new Set(ok.map(x => x.author_id));
+  const extra = Object.values(experts).filter(e => !inRun.has(e.author_id)).sort((p, q) => p.order - q.order);
+  const members = sl.filter(a => !inRun.has(a) && !experts[a]).map(a => state.pool.find(p => p.id === a)).filter(Boolean);
+  const mergeable = r ? (state.disc.runs || []).filter(x => x.id !== r.id && x.discipline_key === r.discipline_key && ["done", "failed", "interrupted"].includes(x.status)) : [];
+  const others = r ? (state.disc.runs || []).filter(x => x.id !== r.id && ["done", "failed", "interrupted"].includes(x.status)) : [];
+  $("runSec").hidden = !r && !extra.length && !members.length;
+  $("runTitle").textContent = running ? "Ranking in progress" : r ? "Researchers" : "Researchers of this discipline";
+  const memberNote = members.length ? `<div class="meta" style="margin:6px 0">${members.length} on this discipline's list ${r ? "are not in this ranking" : "are not ranked yet"}: use <b>Rank</b> with <b>The confirmed shortlist</b> to score them.</div>` : "";
+  $("runBody").innerHTML = !r ? `${memberNote}<table>${extra.map(expertOnlyRow).join("")}${members.map(memberRow).join("")}</table>` : `
+    ${running && r.status !== "done" ? `<div class="meta">${esc(r.status === "analyzing discipline" ? "Breaking the discipline into subareas…" : r.status.startsWith("batch") ? `Overnight batch: ${r.status.replace(/^batch: /, "")}. You can close this page.` : r.status.startsWith("reviewing") ? `Second check of ${r.status.replace("reviewing ", "")} scorings (top of the ranking and borderline cases)…` : `Scored ${r.done} of ${r.total} researchers…`)}</div><div class="progress"><div style="width:${pct}%"></div></div>` : ""}
+    ${b ? `<div class="banner"><b>Baseline: ${esc(b.name)} (${b.overall_percent}%).</b> Researchers at or above this score get a justification of why they are equally or more relevant to the discipline; it does not mention the baseline.
+        ${b.status === "running" ? " <i>Writing justifications…</i>" : ""}${b.status === "failed" ? ` <span class="err">Failed: ${esc(b.error)}</span>` : ""}${b.status === "interrupted" ? ` <span class="err">Interrupted by a restart: choose the baseline again to finish.</span>` : ""}
+        <button class="btn sec small ed" id="clearBase" style="margin-left:6px">Clear baseline</button></div>`
+      : (!running && ok.length > 1 ? `<div class="meta ed" style="margin-bottom:8px">Tip: open a researcher and choose <b>Use as baseline</b> to get relevance justifications for everyone who scores at or above them.</div>` : "")}
+    ${r.status === "failed" ? `<div class="err">Run failed: ${esc(r.error)}</div>` : ""}
+    ${r.status === "interrupted" ? `<div class="err">This run was interrupted by a server restart; ${r.total - r.done} researchers were not scored.</div>` : ""}
+    ${ok.length || extra.length ? `<table>
+      <thead><tr><th>#</th><th>Researcher</th><th title="Combined score; the bar shows what the formal title, the subarea analysis and the article share each add">Combined (Title / Sub / Art → points)</th><th title="The subareas make up only the Sub criterion">Subareas (make up “Sub”)</th></tr></thead>
+      ${ok.map((x, i) => rankRow(x, i, !running && r.status === "done", b && x.is_baseline)).join("")}${extra.map(expertOnlyRow).join("")}${members.map(memberRow).join("")}</table>${memberNote}` : (running ? "" : `<div class="empty">No results.</div>`)}
+    ${errs.length ? `<div style="margin-top:10px">${errs.map(x => `<div class="err">${esc(x.name)}: ${esc(x.error)}</div>`).join("")}</div>` : ""}
+    ${!running && r.total > ok.length ? `<div class="row ed" style="margin-top:8px"><button class="btn small" id="retryRun">Retry the ${r.total - ok.length} not scored, in this ranking</button><span class="meta">They are added to this list; nothing else is scored again.</span><span class="err" id="retryErr"></span></div>` : ""}
+    ${!running && mergeable.length ? `<div class="row ed meta" style="margin-top:8px">Merge another ranking into this one: <select id="mergePick">${mergeable.map(x => `<option value="${x.id}">${fmtDate(x.created_at)} · ${x.total} researchers</option>`).join("")}</select><button class="btn sec small" id="mergeBtn">Merge</button><span class="err" id="mergeErr"></span></div>` : ""}
+    ${!running ? `<div class="row ed meta" style="margin-top:8px"><button class="btn sec small" id="delRun">Delete this ranking</button>${others.length ? `<button class="btn sec small" id="delOthers">Delete the ${others.length} other ranking${others.length > 1 ? "s" : ""} of this discipline</button>` : ""}<span>Scores already paid for are kept and reused by later rankings.</span><span class="err" id="delErr"></span></div>` : ""}
+    ${running && r.pending.length ? `<div class="meta" style="margin-top:8px">Waiting: ${r.pending.map(p => esc(p.name)).join(", ")}</div>` : ""}`;
+  if ($("retryRun")) $("retryRun").onclick = async () => {
+    try { await api(`/api/runs/${runId}/retry`, { method: "POST" }); showDiscipline(state.disc.id, runId); } catch (e) { $("retryErr").textContent = e.message; }
+  };
+  if ($("delRun")) $("delRun").onclick = async () => {
+    if (!window.confirm("Delete this ranking? The scores stay stored and are reused by later rankings.")) return;
+    try { await api(`/api/runs/${runId}`, { method: "DELETE" }); showDiscipline(state.disc.id); } catch (e) { $("delErr").textContent = e.message; }
+  };
+  if ($("delOthers")) $("delOthers").onclick = async () => {
+    if (!window.confirm(`Delete the ${others.length} other ranking(s) of this discipline and keep only this one?`)) return;
+    try { for (const x of others) await api(`/api/runs/${x.id}`, { method: "DELETE" }); showDiscipline(state.disc.id, runId); } catch (e) { $("delErr").textContent = e.message; }
+  };
+  if ($("mergeBtn")) $("mergeBtn").onclick = async () => {
+    try { await api(`/api/runs/${runId}/merge`, { method: "POST", json: { other_run: +$("mergePick").value } }); showDiscipline(state.disc.id, runId); } catch (e) { $("mergeErr").textContent = e.message; }
+  };
+  $("runBody").querySelectorAll("tr.click").forEach(tr => tr.onclick = () => {
+    const id = tr.dataset.id; state.open.has(id) ? state.open.delete(id) : state.open.add(id);
+    const det = $("runBody").querySelector(`tr.detail[data-id="${CSS.escape(id)}"]`); det.hidden = !state.open.has(id);
+  });
+  $("runBody").querySelectorAll("button[data-base]").forEach(btn => btn.onclick = async (ev) => {
+    ev.stopPropagation(); btn.disabled = true;
+    try { await api(`/api/runs/${runId}/baseline`, { method: "POST", json: { author_id: btn.dataset.base } }); loadRun(runId, true); }
+    catch (e) { btn.disabled = false; alertInline($("runBody"), e.message); }
+  });
+  $("runBody").querySelectorAll("input[data-xtoggle]").forEach(cb => cb.onchange = async () => {
+    const aid = cb.dataset.xtoggle, e = experts[aid], did = state.disc.id;
+    try {
+      if (cb.checked) { await api(`/api/disciplines/${did}/experts`, { method: "POST", json: { author_id: aid } }); state.open.add(aid); }
+      else {
+        if (e && e.edited && !window.confirm("Remove this expert? The hand-edited Greek text will be lost.")) { cb.checked = true; return; }
+        await api(`/api/disciplines/${did}/experts/${aid}`, { method: "DELETE" });
+      }
+      loadExperts();
+    } catch (err) { cb.checked = !cb.checked; alertInline($("runBody"), err.message); }
+  });
+  if ($("clearBase")) $("clearBase").onclick = async () => { await api(`/api/runs/${runId}/baseline`, { method: "POST", json: { author_id: null } }); loadRun(runId); };
+  bindExpertCards(state.disc.id);
+  bindListControls("rank", () => $("runBody").querySelector("table"));
+  bindElectorSelects($("runBody"), () => { loadExperts(); if (runId) loadRun(runId); });
+  $("runBody").querySelectorAll("[data-unlist]").forEach(b => b.onclick = async (ev) => {
+    ev.stopPropagation();
+    try { state.screen = await api(`/api/disciplines/${state.disc.id}/shortlist/change`, { method: "POST", json: { remove: [b.dataset.unlist] } }); renderListing(); }
+    catch (e) { alertInline(b.parentNode, e.message); }
+  });
+}
+
+// ---------- combined score balance: a point in a triangle (barycentric weights, sum 1) ----------
+const TRI = { formal: [100, 16], subareas: [16, 160], articles: [184, 160] };
+const TRI_LABEL = { formal: "Formal title", subareas: "Subareas", articles: "Articles" };
+function combine(sc, w) {
+  const parts = [[sc.formal, w.formal], [sc.subareas, w.subareas], [sc.articles, w.articles]].filter(([v, k]) => v != null && k > 0);
+  const t = parts.reduce((a, [, k]) => a + k, 0);
+  return t ? Math.round(10 * parts.reduce((a, [v, k]) => a + v * k, 0) / t) / 10 : null;
+}
+function weightsFromPoint(x, y) {
+  const [A, B, C] = [TRI.formal, TRI.subareas, TRI.articles];
+  const det = (B[1] - C[1]) * (A[0] - C[0]) + (C[0] - B[0]) * (A[1] - C[1]);
+  let a = ((B[1] - C[1]) * (x - C[0]) + (C[0] - B[0]) * (y - C[1])) / det;
+  let b = ((C[1] - A[1]) * (x - C[0]) + (A[0] - C[0]) * (y - C[1])) / det;
+  let c = 1 - a - b;
+  [a, b, c] = [a, b, c].map(v => Math.max(0, v));
+  const t = a + b + c;
+  const r = v => Math.round(100 * v / t) / 100;   // whole percents
+  const w = { formal: r(a), subareas: r(b) };
+  w.articles = Math.round(100 * (1 - w.formal - w.subareas)) / 100;
+  return w;
+}
+function drawTriangle() {
+  const svg = $("tri"); if (!svg) return;
+  const w = state.weights, P = k => TRI[k];
+  const x = w.formal * P("formal")[0] + w.subareas * P("subareas")[0] + w.articles * P("articles")[0];
+  const y = w.formal * P("formal")[1] + w.subareas * P("subareas")[1] + w.articles * P("articles")[1];
+  const pts = ["formal", "subareas", "articles"].map(k => P(k).join(",")).join(" ");
+  svg.innerHTML = `<defs><linearGradient id="tg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e6effc"/><stop offset="1" stop-color="#f6f8fb"/></linearGradient></defs>
+    <polygon points="${pts}" fill="url(#tg)" stroke="#9aa6b2" stroke-width="1.2"/>
+    <text x="${P("formal")[0]}" y="10" text-anchor="middle" font-size="10" fill="#333">${TRI_LABEL.formal}</text>
+    <text x="${P("subareas")[0]}" y="175" text-anchor="start" font-size="10" fill="#333">${TRI_LABEL.subareas}</text>
+    <text x="${P("articles")[0]}" y="175" text-anchor="end" font-size="10" fill="#333">${TRI_LABEL.articles}</text>
+    <circle cx="${x}" cy="${y}" r="7" fill="#2457c5" stroke="#fff" stroke-width="2"/>`;
+  $("wNums").innerHTML = ["formal", "subareas", "articles"].map(k => `${TRI_LABEL[k]} <b>${Math.round(100 * w[k])}%</b>`).join(" · ");
+  document.querySelectorAll("input[data-w]").forEach(inp => {
+    if (document.activeElement !== inp) inp.value = Math.round(100 * w[inp.dataset.w]);
+    inp.onchange = () => {
+      // The typed value is kept; the other two share the rest in their current proportion.
+      const k = inp.dataset.w, v = Math.max(0, Math.min(100, Math.round(+inp.value || 0))) / 100;
+      const others = ["formal", "subareas", "articles"].filter(o => o !== k);
+      const rest = others.reduce((a, o) => a + state.weights[o], 0);
+      const nw = { [k]: v };
+      others.forEach(o => nw[o] = rest > 0 ? (1 - v) * state.weights[o] / rest : (1 - v) / 2);
+      const r = x => Math.round(100 * x) / 100;
+      nw[others[0]] = r(nw[others[0]]); nw[k] = r(v); nw[others[1]] = Math.round(100 * (1 - nw[k] - nw[others[0]])) / 100;
+      inp.blur(); setWeights(nw); saveWeights();
+    };
+  });
+  const isDef = state.weightsDefault && ["formal", "subareas", "articles"].every(k => Math.abs(w[k] - state.weightsDefault[k]) < 0.005);
+  $("wReset").disabled = isDef;
+  const pt = ev => { const r = svg.getBoundingClientRect(); return [(ev.clientX - r.left) * 200 / r.width, (ev.clientY - r.top) * 180 / r.height]; };
+  svg.onpointerdown = ev => { svg.setPointerCapture(ev.pointerId); setWeights(weightsFromPoint(...pt(ev))); svg.onpointermove = e2 => setWeights(weightsFromPoint(...pt(e2))); };
+  svg.onpointerup = ev => { svg.onpointermove = null; saveWeights(); };
+  $("wReset").onclick = async () => {
+    setWeights({ ...state.weightsDefault });
+    if (state.canEdit) { try { await api(`/api/disciplines/${state.disc.id}/weights`, { method: "PUT" }); $("wSaved").textContent = "Default restored"; } catch (e) { $("wSaved").textContent = e.message; } }
+  };
+}
+function subCriterion(res, agg) {
+  const vals = (res.subareas || []).map(s => s.combined_score).sort((a, b) => b - a);
+  if (!vals.length || !(agg.peak_share > 0)) return res.overall_percent;
+  const top = vals.slice(0, Math.min(agg.peak_k, Math.max(1, vals.length - 1))), tm = top.reduce((a, v) => a + v, 0) / top.length;
+  return Math.round(10 * Math.max(res.overall_percent, agg.peak_share * tm + (1 - agg.peak_share) * res.overall_percent)) / 10;
+}
+function articleCriterion(sc, agg) {
+  if (sc.core_n == null || !sc.papers_n) return sc.articles;
+  return Math.round(1000 * (sc.core_n + (agg.adjacent_weight || 0) * sc.adjacent_n) / sc.papers_n) / 10;
+}
+function rescoreAll() {
+  for (const x of state.run?.ranking || []) if (x.scores) {
+    x.scores.subareas = subCriterion(x.result, state.subagg); x.scores.articles = articleCriterion(x.scores, state.subagg);
+    x.scores.combined = combine(x.scores, state.weights);
+  }
+}
+function drawSubagg() {
+  if (!$("aggK")) return;
+  const a = state.subagg;
+  if (document.activeElement !== $("aggShare")) $("aggShare").value = Math.round(100 * a.peak_share);
+  if (document.activeElement !== $("aggK")) $("aggK").value = a.peak_k;
+  if (document.activeElement !== $("aggAdj")) $("aggAdj").value = a.adjacent_weight ?? 0;
+  $("aggRest").textContent = `${100 - Math.round(100 * a.peak_share)}% from the weighted mean of all subareas`;
+  $("aggReset").disabled = a.peak_k === state.subaggDefault.peak_k && Math.abs(a.peak_share - state.subaggDefault.peak_share) < 0.005
+    && Math.abs((a.adjacent_weight || 0) - (state.subaggDefault.adjacent_weight || 0)) < 0.005;
+  const save = async (body) => {
+    state.subagg = body ? { ...body } : { ...state.subaggDefault };
+    rescoreAll(); drawSubagg(); renderListing();
+    if (!state.canEdit) { $("aggSaved").textContent = "Not saved: sign in to store it"; return; }
+    try { await api(`/api/disciplines/${state.disc.id}/subarea_aggregation`, { method: "PUT", ...(body ? { json: body } : {}) }); $("aggSaved").textContent = "Saved"; }
+    catch (e) { $("aggSaved").textContent = e.message; }
+  };
+  const read = () => ({ peak_k: Math.max(1, Math.min(10, Math.round(+$("aggK").value || 1))), peak_share: Math.max(0, Math.min(100, +$("aggShare").value || 0)) / 100,
+    adjacent_weight: Math.round(100 * Math.max(0, Math.min(1, +$("aggAdj").value || 0))) / 100 });
+  $("aggShare").onchange = () => save(read());
+  $("aggAdj").onchange = () => save(read());
+  $("aggK").onchange = () => save(read());
+  $("aggReset").onclick = () => save(null);
+}
+function setWeights(w) {
+  state.weights = w;
+  for (const x of state.run?.ranking || []) if (x.scores) x.scores.combined = combine(x.scores, w);
+  drawTriangle(); renderListing();
+}
+let wTimer = null;
+function saveWeights() {
+  if (!state.canEdit) { $("wSaved").textContent = "Not saved: sign in to store it for this discipline"; return; }
+  clearTimeout(wTimer);
+  wTimer = setTimeout(async () => {
+    try { await api(`/api/disciplines/${state.disc.id}/weights`, { method: "PUT", json: state.weights }); $("wSaved").textContent = "Saved for this discipline"; }
+    catch (e) { $("wSaved").textContent = e.message; }
+  }, 300);
+}
+
+function fmtDay(t) { return t ? new Date(t * 1000).toLocaleDateString() : "–"; }
+
+const CRIT_COLOR = { formal: "#2457c5", subareas: "#2e9d5b", articles: "#c58a24" };
+function scoreCell(sc, fallback) {
+  const c = sc?.combined ?? fallback;
+  const v = n => n == null ? "–" : Math.round(n);
+  if (!sc) return `<span class="pct" style="color:${color(c)}">${c}%</span><div class="bar"><div style="width:${c}%; background:${color(c)}"></div></div>`;
+  // How much each criterion adds to the combined score with this discipline's balance (missing ones left out).
+  const w = state.weights || { formal: 1 / 3, subareas: 1 / 3, articles: 1 / 3 };
+  const keys = ["formal", "subareas", "articles"].filter(k => sc[k] != null && w[k] > 0);
+  const tot = keys.reduce((a, k) => a + w[k], 0) || 1;
+  const part = Object.fromEntries(keys.map(k => [k, sc[k] * w[k] / tot]));
+  const LBL = { formal: "Title", subareas: "Sub", articles: "Art" };
+  const tip = keys.map(k => `${TRI_LABEL[k]} ${v(sc[k])} × ${Math.round(100 * w[k] / tot)}% = ${part[k].toFixed(1)}`).join("\n");
+  return `<span class="pct" style="color:${color(c)}" title="Combined score">${c}%</span>
+    <div class="bar" title="${esc(tip)}" style="display:flex">${keys.map(k => `<div style="width:${part[k]}%; background:${CRIT_COLOR[k]}"></div>`).join("")}</div>
+    <div class="meta" style="white-space:nowrap" title="${esc(tip)}">${["formal", "subareas", "articles"].map(k => `<span style="color:${CRIT_COLOR[k]}">■</span> ${LBL[k]} ${v(sc[k])}${part[k] != null ? ` → ${Math.round(part[k])}` : ""}`).join(" · ")}</div>
+    ${sc.articles_core != null ? `<div class="meta" style="white-space:nowrap" title="Papers classified as core (the subject itself) and adjacent (related topics, methods, same branch), of all papers. The article criterion counts core + the adjacent weight × adjacent; the legal 50% test uses your legal basis.">papers: ${sc.core_n} core + ${sc.adjacent_n} adjacent of ${sc.papers_n} (${sc.articles_core}% · ${sc.articles_broad}%)${sc.unclassified_n ? ` <span class="warn" title="The AI could not classify these papers; they are left out of the shares">· ${sc.unclassified_n} not classified</span>` : ""}</div>` : ""}
+    ${sc.formal_missing ? `<div class="meta" title="No APELLA subject entered: the combined score uses the other two criteria">no APELLA subject</div>` : ""}`;
+}
+
+function subFormula(res) {
+  const a = state.subagg; if (!a || !(a.peak_share > 0)) return "";
+  const all = (res.subareas || []).map(s => s.combined_score).sort((p, q) => q - p);
+  const top = all.slice(0, Math.min(a.peak_k, Math.max(1, all.length - 1)));
+  return ` <span class="meta">(= ${Math.round(100 * a.peak_share)}% × best ${top.length}: ${top.map(v => Math.round(v)).join(", ")} + ${100 - Math.round(100 * a.peak_share)}% × weighted mean ${res.overall_percent})</span>`;
+}
+
+function rankRow(x, i, canBase, cut) {
+  const res = x.result, a = res.author, p = state.pool.find(q => q.id === x.author_id) || {}, ex = (state.experts || {})[x.author_id];
+  const badge = x.is_baseline ? `<span class="badge base">Baseline</span>` : x.above_baseline ? `<span class="badge above">≥ baseline</span>` : "";
+  const rel = x.above_baseline ? `<tr class="rel"><td></td><td colspan="3"><div class="rel-box">${x.baseline_justification ? `<b>Why relevant:</b> ${esc(x.baseline_justification)}`
+      : x.baseline_error ? `<span class="err">${esc(x.baseline_error)}</span>` : `<span class="meta">Writing justification…</span>`}</div></td></tr>` : "";
+  const top = [...res.subareas].sort((p, q) => q.weight - p.weight);
+  return `<tbody ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], p.past_institutions || [], p.apella_field, p.register ? [p.register.institution, p.register.department] : [], ex?.heading_name], i, !!ex, x.elector_type, x.scores)}><tr class="click" data-id="${esc(x.author_id)}">
+      <td>${i + 1}</td>
+      <td><b>${esc(a.name)}</b>${badge}${res.review ? `<span class="badge above" title="${esc(res.review.note)}">checked twice</span>` : ""}${expertChip(ex)}${legalBadge(x.legal)}<div class="rowctl">${expertToggle(x.author_id)}${electorSelect(x.author_id, x.elector_type)}</div><div class="meta">${esc(a.institutions?.[0] || "")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${res.method.papers_considered} papers · fetched ${fmtDay(res.cache?.fetched_at)} · scored ${fmtDay(res.scored_at)} · click for details</div></td>
+      <td>${scoreCell(x.scores, res.overall_percent)}</td>
+      <td><div class="minibars">${top.map(s => `<div><div class="lbl"><span>${esc(s.name)}</span><span>${s.combined_score}</span></div><div class="bar" style="margin:0"><div style="width:${s.combined_score}%; background:${color(s.combined_score)}"></div></div></div>`).join("")}</div></td>
+    </tr>${rel}
+    <tr class="detail" data-id="${esc(x.author_id)}" ${state.open.has(x.author_id) ? "" : "hidden"}><td></td><td colspan="3">
+      ${x.scores ? `<div class="legal"><b>Scores:</b> combined ${x.scores.combined}% = formal title ${x.scores.formal ?? "–"}${x.scores.formal_reason ? ` <span class="meta">(${esc(x.scores.formal_reason)})</span>` : ""} · subarea analysis ${x.scores.subareas}${subFormula(res)} · article share ${x.scores.articles ?? "–"}${x.scores.core_n != null ? ` <span class="meta">(= (${x.scores.core_n} core + ${state.subagg.adjacent_weight || 0} × ${x.scores.adjacent_n} adjacent) / ${x.scores.papers_n} classified papers${x.scores.unclassified_n ? `, ${x.scores.unclassified_n} papers could not be classified and are left out` : ""}; core only ${x.scores.articles_core}%, core + adjacent ${x.scores.articles_broad}%)</span>` : ""}</div>` : ""}
+      <p style="margin:0 0 6px">${esc(res.overall_justification)}</p>
+      ${res.review ? `<div class="meta" style="margin-bottom:6px"><b>Second check</b> (${esc((res.review.reasons || []).join("; "))}): ${esc(res.review.note)} First-pass subarea score ${res.review.first_pass.overall_percent}%, now ${res.overall_percent}%.</div>` : ""}
+      ${res.review_error ? `<div class="meta" style="margin-bottom:6px">Second check failed (${esc(res.review_error)}); the first-pass scoring stands.</div>` : ""}
+      ${legalDetail(x.legal, x.author_id)}
+
+      ${res.subareas.map(s => `<div class="sa"><div class="spread"><b>${esc(s.name)}</b><span><b>${s.combined_score}%</b> <span class="meta">Claude ${s.ai_score} · similarity ${s.similarity_score} · weight ${Math.round(s.weight * 100)}%</span></span></div>
+        <div>${esc(s.justification)}</div>
+        ${s.evidence.length ? `<ul class="ev">${s.evidence.map(e => `<li>${e.doi ? `<a href="${esc(e.doi)}" target="_blank" rel="noopener">${esc(e.title)}</a>` : esc(e.title)} (${esc(e.year)})</li>`).join("")}</ul>` : ""}</div>`).join("")}
+      <div class="row" style="margin-top:8px">
+        ${canBase && !x.is_baseline ? `<button class="btn sec small ed" data-base="${esc(x.author_id)}">Use as baseline</button> <span class="meta ed">Everyone scoring ${res.overall_percent}% or more gets a relevance justification.</span>` : ""}
+      </div>
+      <div class="meta" style="margin-top:6px">Score per subarea = ${Math.round(res.method.ai_weight * 100)}% Claude + ${Math.round((1 - res.method.ai_weight) * 100)}% text similarity (${esc(res.method.similarity_backend)}); overall weighted by subarea. Papers ${esc(res.cache?.source || "")} ${fmtDate(res.cache?.fetched_at)}.</div>
+      ${ex ? `<div style="margin-top:10px">${expertPanel(ex)}</div>` : ""}
+    </td></tr>${cut ? `<tr class="cut"><td colspan="4"></td></tr>` : ""}</tbody>`;
+}
+
+async function discover() {
+  $("discErr").textContent = ""; $("discBtn").disabled = true; $("discBtn").textContent = "Searching…";
+  try {
+    const { results } = await api(`/api/disciplines/${state.disc.id}/discover?since_years=${$("since").value}`);
+    $("discRes").innerHTML = results.length ? `<table><thead><tr><th>Researcher</th><th>Matching papers</th><th></th></tr></thead><tbody>${results.map(a => `
+      <tr><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div></td>
+        <td>${a.matching_papers}<div class="meta">${a.works_count} total</div></td>
+        <td>${a.in_pool ? `<span class="meta">In pool</span>` : `<button class="btn sec small" data-add="${esc(a.id)}">Add</button>`}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">No suggestions found.</div>`;
+    bindAddButtons($("discRes"), () => showDiscipline(state.disc.id));
+  } catch (e) { $("discErr").textContent = e.message; }
+  finally { $("discBtn").disabled = false; $("discBtn").textContent = "Find"; }
+}
+
+function bindAddButtons(root, after) {
+  root.querySelectorAll("button[data-add]").forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = "Adding…";
+    try { await api("/api/pool", { method: "POST", json: { author_id: b.dataset.add } }); b.replaceWith(Object.assign(document.createElement("span"), { className: "meta", textContent: "Added" })); await loadPool(); after && after(); }
+    catch (e) { b.disabled = false; b.textContent = "Add"; alertInline(root, e.message); }
+  });
+}
+function alertInline(root, msg) { const d = document.createElement("div"); d.className = "err"; d.textContent = msg; root.prepend(d); }
+
+// ---------- pool view ----------
+async function showPool() {
+  stopPolling(); state.view = "pool"; await Promise.all([loadPool(), loadDisciplines()]);
+  $("main").innerHTML = `
+    <section class="ed">
+      <h2>Researcher pool</h2>
+      <p class="meta">Researchers you add here are available for ranking against any discipline. Their papers are fetched from OpenAlex once and refreshed when older than the cache limit.</p>
+      <div class="row"><input class="grow" type="text" id="q" placeholder="Name in Greek or English, ORCID iD (0000-0002-...) or OpenAlex ID (A123...)"><input type="text" id="qInst" style="width:260px" placeholder="Institution (optional), e.g. ΕΜΠ"><button class="btn" id="searchBtn">Search</button></div>
+      <div class="meta" style="margin-top:4px">Names can match several people: check institution, topics and ORCID before adding.</div>
+      <div class="err" id="sErr"></div>
+      <div id="sRes"></div>
+    </section>
+    <section class="ed">
+      <h4>Import from Excel</h4>
+      <p class="meta">Upload a register in the format of the external electors list (columns Επώνυμο, Όνομα, Τμήμα, Ίδρυμα, Βαθμίδα, Γνωστικό Αντικείμενο μέλους, …). For each row the tool suggests matching researchers from OpenAlex; you choose who to add.</p>
+      <div class="row"><input type="file" id="xlsx" accept=".xlsx"><button class="btn" id="upBtn">Upload and match</button></div>
+      <div class="err" id="upErr"></div>
+      <div id="impList" style="margin-top:8px"></div>
+    </section>
+    <section>
+      <h4>In the pool (${state.pool.length})</h4>
+      ${state.pool.length ? listControls("pool", "In the order added") : ""}
+      ${state.pool.length && state.disciplines.length ? `<div class="row ed" style="margin:6px 0"><button class="btn sec small" id="poolAll">Tick all shown</button><button class="btn sec small" id="poolNone">Untick all</button>
+        <span class="meta">Add ticked to the shortlist of</span><select id="poolDisc">${state.disciplines.map(x => `<option value="${x.id}">${esc(x.title)}</option>`).join("")}</select><button class="btn small" id="poolToSl">Add</button><span class="meta" id="poolMsg"></span></div>` : ""}
+      ${state.pool.length ? `<table id="poolTable"><thead><tr><th class="ed"></th><th>Researcher</th><th>Papers</th><th>Fetched</th><th></th></tr></thead><tbody>${state.pool.map((a, i) => `
+        <tr ${itemAttrs(a.name, [a.alternative_names || [], a.institutions || [], a.past_institutions || [], a.apella_field, a.register ? [a.register.institution, a.register.department, a.register.surname, a.register.first_name] : []], i, false, a.elector_type)}><td class="ed"><input type="checkbox" data-pt="${esc(a.id)}"></td><td><b>${esc(a.name)}</b><div class="meta">${esc(a.institutions.join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${esc(a.id)}</div><div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
+          ${a.register ? `<div class="meta">Register: ${esc([a.register.rank, a.register.department, a.register.institution, a.register.apella_code ? "ΑΠΕΛΛΑ " + a.register.apella_code : ""].filter(Boolean).join(" · "))}</div>` : ""}
+          <div class="apella"><span class="meta">ΑΠΕΛΛΑ field:</span><input type="text" class="ro" data-apella="${esc(a.id)}" value="${esc(a.apella_field || "")}" placeholder="Formal subject as listed in APELLA (optional)"><button class="btn sec small ed" data-apsave="${esc(a.id)}">Save</button></div></td>
+          <td>${a.cached_papers}</td><td class="meta">${fmtDate(a.works_fetched_at)}</td>
+          <td><button class="btn danger small ed" data-rm="${esc(a.id)}">Remove</button></td></tr>`).join("")}</tbody></table>`
+        : `<div class="empty">No researchers yet. Search above, or open a discipline and use Find researchers.</div>`}
+    </section>`;
+  $("upBtn").onclick = async () => {
+    const f = $("xlsx").files[0]; $("upErr").textContent = "";
+    if (!f) { $("upErr").textContent = "Choose an .xlsx file first."; return; }
+    $("upBtn").disabled = true; $("upBtn").textContent = "Uploading…";
+    try {
+      const r = await fetch("/api/imports?filename=" + encodeURIComponent(f.name), { method: "POST", body: f });
+      const body = await r.json(); if (!r.ok) throw new Error(body.detail || r.statusText);
+      showImport(body.import_id);
+    } catch (e) { $("upErr").textContent = e.message; $("upBtn").disabled = false; $("upBtn").textContent = "Upload and match"; }
+  };
+  if (state.canEdit) api("/api/imports").then(({ results }) => {
+    $("impList").innerHTML = results.length ? `<div class="meta">Earlier imports:</div>` + results.map(i => `<div><a href="#" data-imp="${i.id}">${esc(i.filename)}</a> <span class="meta">· ${i.rows} rows · ${i.added} added · ${fmtDate(i.created_at)}</span></div>`).join("") : "";
+    $("impList").querySelectorAll("a[data-imp]").forEach(a => a.onclick = (e) => { e.preventDefault(); showImport(+a.dataset.imp); });
+  }).catch(() => {});
+  const search = async () => {
+    $("sErr").textContent = ""; $("sRes").innerHTML = ""; const q = $("q").value.trim(); if (!q) return;
+    $("searchBtn").disabled = true;
+    try {
+      $("sRes").innerHTML = `<div class="meta" style="margin-top:8px">Searching${/[\u0370-\u03ff]/.test(q + $("qInst").value) ? " (trying English spellings of the Greek name)" : ""}…</div>`;
+      const { results, variants, institution_en } = await api("/api/authors/search?q=" + encodeURIComponent(q) + "&institution=" + encodeURIComponent($("qInst").value.trim()));
+      const head = (variants && variants.length) ? `<div class="meta" style="margin-top:8px">Searched: ${esc(variants.join(", "))}${institution_en ? " · institution: " + esc(institution_en) : ""}</div>` : "";
+      $("sRes").innerHTML = results.length ? head + `<table style="margin-top:10px"><tbody>${results.map(a => `
+        <tr><td><b>${esc(a.name)}</b> ${a.suggested ? `<span class="badge above">Suggested</span>` : ""} ${a.match_score != null && !a.suggested ? `<span class="score">match ${Math.round(a.match_score * 100)}%</span>` : ""}
+          <div class="meta">${esc(a.institutions.join("; ") || (a.past_institutions || []).slice(0, 2).join("; ") || "Institution unknown")}${a.orcid ? " · ORCID " + esc(a.orcid) : ""} · ${a.works_count} works · ${a.cited_by_count} citations</div>
+          ${a.institution_match === "past" ? `<div class="meta warn">The institution you gave matches only a past affiliation (${esc((a.past_institutions || []).slice(0, 3).join("; "))}). Check it is the same person.</div>` : ""}
+          <div class="meta">${esc(a.top_topics.slice(0, 3).join(", "))}</div>
+          ${(a.top_works || []).map(w => `<div class="meta">• ${esc(w.title)} (${esc(w.year)})</div>`).join("")}</td>
+          <td style="width:90px">${a.in_pool ? `<span class="meta">In pool</span>` : `<button class="btn sec small" data-add="${esc(a.id)}">Add</button>`}</td></tr>`).join("")}</tbody></table>`
+        : head + `<div class="empty">No matching researchers found.</div>`;
+      bindAddButtons($("sRes"), refreshPoolTable);
+    } catch (e) { $("sErr").textContent = e.message; }
+    finally { $("searchBtn").disabled = false; }
+  };
+  const refreshPoolTable = async () => { const q = $("q").value, qi = $("qInst").value, res = $("sRes").innerHTML; await showPool(); $("q").value = q; $("qInst").value = qi; $("sRes").innerHTML = res; bindAddButtons($("sRes"), refreshPoolTable); };
+  $("searchBtn").onclick = search;
+  $("q").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
+  $("qInst").addEventListener("keydown", e => { if (e.key === "Enter") search(); });
+  document.querySelectorAll("button[data-apsave]").forEach(b => b.onclick = async () => {
+    const id = b.dataset.apsave, v = document.querySelector(`input[data-apella="${CSS.escape(id)}"]`).value;
+    try { await api(`/api/authors/${id}/apella`, { method: "PUT", json: { apella_field: v } }); b.textContent = "Saved"; setTimeout(() => b.textContent = "Save", 1500); }
+    catch (e) { alertInline(b.closest("td"), e.message); }
+  });
+  document.querySelectorAll("button[data-rm]").forEach(b => b.onclick = async () => { await api(`/api/pool/${b.dataset.rm}`, { method: "DELETE" }); showPool(); });
+  if ($("poolTable")) { bindListControls("pool", () => $("poolTable").tBodies[0]); }
+  if ($("poolToSl")) {
+    const boxes = () => [...document.querySelectorAll("input[data-pt]")];
+    $("poolAll").onclick = () => boxes().filter(i => i.closest("tr").style.display !== "none").forEach(i => i.checked = true);
+    $("poolNone").onclick = () => boxes().forEach(i => i.checked = false);
+    $("poolToSl").onclick = async () => {
+      const add = boxes().filter(i => i.checked).map(i => i.dataset.pt);
+      if (!add.length) { $("poolMsg").textContent = "Tick researchers first."; return; }
+      try {
+        const r = await api(`/api/disciplines/${$("poolDisc").value}/shortlist/change`, { method: "POST", json: { add } });
+        $("poolMsg").textContent = `Added ${add.length}; the shortlist of ${$("poolDisc").selectedOptions[0].textContent} now has ${r.shortlist.author_ids.length}.`;
+      } catch (e) { $("poolMsg").textContent = e.message; }
+    };
+  }
+}
+
+// ---------- import review ----------
+let impTimer = null;
+async function showImport(id) {
+  stopPolling(); if (impTimer) clearTimeout(impTimer);
+  state.view = "import"; state.imp = { id, choices: {} }; loadDisciplines();
+  $("main").innerHTML = `<section><div id="impHead"></div><div id="impBody"></div></section>`;
+  await renderImport();
+}
+
+async function renderImport() {
+  if (impTimer) { clearTimeout(impTimer); impTimer = null; }
+  if (state.view !== "import") return;
+  const id = state.imp.id, imp = await api(`/api/imports/${id}`);
+  if (state.view !== "import" || state.imp.id !== id) return;
+  const ch = state.imp.choices;
+  const matched = imp.rows.filter(r => r.status !== "pending").length;
+  const busy = imp.status === "matching" || imp.rows.some(r => r.status === "adding");
+  const nChosen = Object.values(ch).filter(Boolean).length, nSkip = Object.values(ch).filter(v => v === null).length;
+  $("impHead").innerHTML = `
+    <div class="spread"><div><h2>Import: ${esc(imp.filename)}</h2>
+      <div class="meta">${imp.rows.length} rows · ${imp.status === "matching" ? `matching ${matched} of ${imp.rows.length}…` : esc(imp.status)} · ${imp.rows.filter(r => r.status === "added").length} added</div></div>
+      <div class="row"><button class="btn sec small" id="impBack">${imp.discipline_id ? "Back to the discipline" : "Back to pool"}</button><button class="btn danger small" id="impDel">Delete import</button></div></div>
+    ${imp.status === "matching" ? `<div class="progress"><div style="width:${Math.round(100 * matched / imp.rows.length)}%"></div></div>` : ""}
+    ${imp.error ? `<div class="err">${esc(imp.error)}</div>` : ""}
+    ${imp.discipline_id ? `<div class="banner">Researchers you add from this file join the shortlist of <b>${esc((state.disciplines.find(x => x.id === imp.discipline_id) || {}).title || "the discipline")}</b>${imp.elector_type ? ` as <b>${imp.elector_type === "external" ? "External" : "Internal"}</b>` : ""}. Rows matching someone already in the pool were not searched again.</div>` : ""}
+    <p class="meta">For each row pick the researcher it refers to, or "Not in this list" to skip it. Names were transliterated from Greek and candidates ranked by name and institution; <b>Suggested</b> marks a clear best match. Nothing is added until you click <b>Add selected</b>. Each added researcher gets the register's member subject as their APELLA field.</p>
+    <div class="stickybar row">
+      <button class="btn sec small" id="pickSug">Select all suggested</button>
+      <label class="meta" style="display:flex; gap:6px; align-items:center">Also mark rows with Ι (same subject) as experts of
+        <select id="impDisc"><option value="">— no discipline —</option>${state.disciplines.map(d => `<option value="${d.id}">${esc(d.title)}</option>`).join("")}</select></label>
+      <button class="btn" id="impAdd" ${nChosen + nSkip ? "" : "disabled"}>Add selected (${nChosen})${nSkip ? ` · skip ${nSkip}` : ""}</button>
+    </div>`;
+  const editing = document.activeElement && document.activeElement.closest && document.activeElement.closest("#impBody");
+  if (!editing) $("impBody").innerHTML = `<table><thead><tr><th>#</th><th style="width:32%">Register entry</th><th>OpenAlex candidates</th></tr></thead><tbody>${imp.rows.map(r => importRow(r, ch)).join("")}</tbody></table>`;
+  $("impBack").onclick = () => imp.discipline_id ? showDiscipline(imp.discipline_id) : showPool();
+  $("impDel").onclick = async () => { if (!window.confirm("Delete this import? Researchers already added stay in the pool.")) return; await api(`/api/imports/${id}`, { method: "DELETE" }); showPool(); };
+  $("pickSug").onclick = () => { imp.rows.forEach(r => { const s = r.candidates.find(c => c.suggested); if (s && !["added", "skipped"].includes(r.status) && !(r.row_no in ch)) ch[r.row_no] = s.id; }); renderImport(); };
+  $("impAdd").onclick = async () => {
+    $("impAdd").disabled = true;
+    try {
+      const did = $("impDisc").value ? +$("impDisc").value : null;
+      await api(`/api/imports/${id}/add`, { method: "POST", json: { choices: Object.fromEntries(Object.entries(ch)), expert_discipline_id: did } });
+      state.imp.choices = {}; await loadPool(); renderImport();
+    } catch (e) { alertInline($("impHead"), e.message); $("impAdd").disabled = false; }
+  };
+  $("impBody").querySelectorAll("input[type=radio]").forEach(inp => inp.onchange = () => { ch[inp.dataset.row] = inp.value || null; inp.blur(); renderImport(); });
+  $("impBody").querySelectorAll("button[data-msearch]").forEach(b => b.onclick = async () => {
+    const n = b.dataset.msearch, q = $("impBody").querySelector(`input[data-mq="${n}"]`).value.trim(); if (q.length < 3) return;
+    b.disabled = true; b.textContent = "Searching…";
+    try { await api(`/api/imports/${id}/rows/${n}/search`, { method: "POST", json: { q } }); delete ch[n]; }
+    catch (e) { alertInline(b.closest("td"), e.message); }
+    if (document.activeElement) document.activeElement.blur();
+    renderImport();
+  });
+  if (busy) impTimer = setTimeout(renderImport, 2500);
+}
+
+function importRow(r, ch) {
+  const d = r.data, done = ["added", "skipped"].includes(r.status);
+  const chosen = r.row_no in ch ? ch[r.row_no] : (r.chosen_author_id ?? undefined);
+  const cands = r.candidates.map(c => `
+    <label class="cand ${chosen === c.id ? "sel" : ""}"><input type="radio" name="r${r.row_no}" data-row="${r.row_no}" value="${esc(c.id)}" ${chosen === c.id ? "checked" : ""} ${done ? "disabled" : ""}>
+      <div><b>${esc(c.name)}</b> ${c.suggested ? `<span class="badge above">Suggested</span>` : ""} ${c.in_pool ? `<span class="badge base">${c.from_pool ? "Already in the pool (not searched again)" : "In pool"}</span>` : ""} <span class="score">match ${Math.round(c.match_score * 100)}%</span>
+        <div class="meta">${esc(c.institutions.join("; ") || (c.past_institutions || []).slice(0, 2).join("; ") || "Institution unknown")}${c.orcid ? " · ORCID " + esc(c.orcid) : ""} · ${c.works_count} works · ${c.cited_by_count} citations</div>
+        ${c.institution_match === "past" ? `<div class="meta warn">The register's institution matches only a past affiliation (${esc((c.past_institutions || []).slice(0, 3).join("; "))}). Check it is the same person.</div>` : ""}
+        <div class="meta">${esc(c.top_topics.slice(0, 3).join(", "))}</div>
+        ${(c.top_works || []).map(w => `<div class="meta">• ${esc(w.title)} (${esc(w.year)})</div>`).join("")}</div></label>`).join("");
+  const status = r.status === "added" ? `<span class="badge above">Added</span>` : r.status === "skipped" ? `<span class="badge">Skipped</span>` : r.status === "adding" ? `<span class="meta">Adding…</span>` : "";
+  return `<tr class="imp-row ${done ? "done" : ""}"><td>${r.row_no}</td>
+    <td><b>${esc(d.surname)} ${esc(d.first_name)}</b> ${status}
+      <div class="meta">${esc([d.rank, d.department, d.institution].filter(Boolean).join(" · "))}</div>
+      ${d.member_subject ? `<div class="meta">Γνωστικό αντικείμενο: ${esc(d.member_subject)}</div>` : ""}
+      ${d.same_or_related ? `<div class="meta">Ι/Σ: ${esc(d.same_or_related)}${d.apella_code ? " · ΑΠΕΛΛΑ " + esc(d.apella_code) : ""}</div>` : ""}
+      ${r.variants.length ? `<div class="meta">Searched: ${esc(r.variants.join(", "))}</div>` : ""}
+      ${r.error ? `<div class="err">${esc(r.error)}</div>` : ""}</td>
+    <td>${r.status === "pending" ? `<span class="meta">Matching…</span>` : (cands || `<div class="meta">No candidates found.</div>`)}
+      ${done ? "" : `<label class="cand ${chosen === null ? "sel" : ""}"><input type="radio" name="r${r.row_no}" data-row="${r.row_no}" value="" ${chosen === null ? "checked" : ""}> <span>Not in this list (skip)</span></label>
+      <div class="row"><input type="text" class="grow" data-mq="${r.row_no}" placeholder="Search another name, ORCID or OpenAlex ID"><button class="btn sec small" data-msearch="${r.row_no}">Search</button></div>`}</td></tr>`;
+}
+
+// ---------- settings page ----------
+async function showSettings() {
+  stopPolling(); state.view = "settings"; loadDisciplines();
+  let cfg;
+  try { cfg = await api("/api/settings"); } catch (e) { $("main").innerHTML = `<section><div class="err">${esc(e.message)}</div></section>`; return; }
+  const field = it => {
+    const v = it.value, dis = it.editable ? "" : "disabled";
+    const input = it.type === "bool" ? `<select data-set="${it.env}" ${dis}><option value="on" ${v ? "selected" : ""}>on</option><option value="off" ${v ? "" : "selected"}>off</option></select>`
+      : it.type === "choice" ? `<select data-set="${it.env}" ${dis}>${it.choices.map(c => `<option ${c === v ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>`
+      : `<input data-set="${it.env}" ${dis} ${it.type === "int" || it.type === "float" ? `type="number" step="${it.type === "int" ? 1 : "any"}" min="${it.min ?? ""}" max="${it.max ?? ""}" style="width:110px"` : `type="text" style="width:240px"`} value="${esc(v ?? "")}">`;
+    const src = it.source === "page" ? `<span class="badge above">set here</span> <button class="btn sec small" data-reset="${it.env}">Use .env value (${esc(String(it.env_value === "" ? "empty" : it.env_value))})</button>`
+      : `<span class="meta">${it.source === "env" ? "from .env" : "default"}</span>`;
+    return `<tr><td><code>${esc(it.env)}</code><div class="meta">${esc(it.help)}</div></td><td>${input}</td><td>${src}</td></tr>`;
+  };
+  $("main").innerHTML = `<section>
+    <h2>Settings</h2>
+    <p class="meta">Values come from the <code>.env</code> file; a value changed here overrides it, is stored in the database and applies at once (no restart). Disciplines keep their own balance, subarea and article settings: the values here are only the defaults for disciplines that have none. API keys and the password stay in <code>.env</code> only and are never shown.</p>
+    <div class="banner">${cfg.secrets.map(x => `<code>${esc(x.env)}</code>: ${x.set ? "set" : "<b>not set</b>"}`).join(" · ")}</div>
+    ${cfg.sections.map(sec => `<h4 style="margin-top:16px">${esc(sec.name)}</h4><table>${sec.items.map(field).join("")}</table>`).join("")}
+    <div class="row" style="margin-top:12px"><button class="btn" id="setSave">Save changes</button><span class="meta" id="setMsg"></span></div>
+  </section>`;
+  const orig = {}; cfg.sections.forEach(sec => sec.items.forEach(it => orig[it.env] = it));
+  $("setSave").onclick = async () => {
+    const values = {};
+    document.querySelectorAll("[data-set]").forEach(el => {
+      if (el.disabled) return; const it = orig[el.dataset.set];
+      let v = el.value;
+      if (it.type === "bool") v = v === "on"; else if (it.type === "int" || it.type === "float") v = v === "" ? null : +v;
+      const cur = it.value ?? "";
+      if (String(v ?? "") !== String(it.type === "bool" ? !!cur : cur)) values[it.env] = v;
+    });
+    if (!Object.keys(values).length) { $("setMsg").textContent = "Nothing changed."; return; }
+    try { await api("/api/settings", { method: "PUT", json: { values } }); await refreshAuth(); await showSettings(); $("setMsg").textContent = `Saved ${Object.keys(values).length} change(s).`; }
+    catch (e) { $("setMsg").textContent = e.message; }
+  };
+  document.querySelectorAll("[data-reset]").forEach(b => b.onclick = async () => {
+    try { await api("/api/settings", { method: "PUT", json: { values: { [b.dataset.reset]: null } } }); await refreshAuth(); showSettings(); }
+    catch (e) { $("setMsg").textContent = e.message; }
+  });
+}
+
+// ---------- sign in (viewing is public; changes need the password when one is set) ----------
+async function refreshAuth() {
+  let s = {};
+  try { s = await (await fetch("/api/status")).json(); } catch (e) {}
+  state.canEdit = !!s.can_edit;
+  if (s.colors) Object.assign(COLORS, s.colors);
+  document.body.classList.toggle("readonly", !state.canEdit);
+  $("statusLine").textContent = state.canEdit && s.claude_key_configured === false ? "No ANTHROPIC_API_KEY set on the server: rankings will fail until it is added to .env" : "";
+  $("authBtn").hidden = !s.auth_required;
+  $("authBtn").textContent = state.canEdit ? "Sign out" : "Sign in to edit";
+  $("authBtn").onclick = async () => {
+    if (state.canEdit) { await fetch("/api/logout", { method: "POST" }); await refreshAuth(); }
+    else if (await signIn()) rerender();
+  };
+}
+function rerender() { if (state.view === "disc" && state.disc) showDiscipline(state.disc.id, state.run?.id); else if (state.view === "pool") showPool(); else if (state.view === "settings") showSettings(); }
+function signIn() {
+  return new Promise(resolve => {
+    const m = document.createElement("div"); m.className = "modal";
+    m.innerHTML = `<div><b>Sign in to make changes</b><div class="meta">Viewing is open to everyone; adding or changing researchers and disciplines needs the password.</div>
+      <input type="password" id="pwIn" placeholder="Password" autocomplete="current-password"><div class="err" id="pwErr"></div>
+      <div class="row"><button class="btn" id="pwOk">Sign in</button><button class="btn sec" id="pwCancel">Cancel</button></div></div>`;
+    document.body.appendChild(m); $("pwIn").focus();
+    const close = ok => { m.remove(); resolve(ok); };
+    const go = async () => {
+      const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("pwIn").value }) });
+      if (r.ok) { await refreshAuth(); close(true); } else { const b = await r.json().catch(() => ({})); $("pwErr").textContent = b.detail || "Sign-in failed"; }
+    };
+    $("pwOk").onclick = go; $("pwIn").onkeydown = e => { if (e.key === "Enter") go(); if (e.key === "Escape") close(false); };
+    $("pwCancel").onclick = () => close(false);
+  });
+}
+
+// ---------- start ----------
+$("newDiscBtn").onclick = () => showDisciplineForm(null);
+$("poolNav").onclick = showPool;
+$("setNav").onclick = showSettings;
+(async () => {
+  await refreshAuth();
+  await Promise.all([loadDisciplines(), loadPool()]);
+  showPool();  // the researcher pool is the landing page
+})();
+</script>
+</body>
+</html>
